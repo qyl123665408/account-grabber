@@ -1,0 +1,29 @@
+# 编译产物（apk/ 目录里是发布用的安装包，需要提交）
+*.apk
+!apk/*.apk
+*.aab
+*.idsig
+*.jks
+*.keystore
+# 本地签名口令配置（构建脚本读取，绝不提交）
+keystore/keystore.properties
+*.dex
+build/
+out/
+gen/
+classes/
+dex/
+unaligned.apk
+aligned.apk
+base.apk
+
+# IDE
+.idea/
+*.iml
+.gradle/
+local.properties
+.vscode/
+
+# 系统文件
+.DS_Store
+Thumbs.db
