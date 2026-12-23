@@ -218,7 +218,14 @@ fun SettingsScreen(vm: AppViewModel) {
             Text("调度状态：${stateLabel(snap.state)}｜模式 ${snap.mode}｜后端 ${snap.isolationBackend}｜有效并发 ${snap.effectiveConcurrency}", style = MaterialTheme.typography.bodySmall)
             Text("HTTP 服务：$serverStatus", style = MaterialTheme.typography.bodySmall)
             Text("本机回环：${vm.container.localBaseUrl().ifEmpty { "未启动" }}", style = MaterialTheme.typography.bodySmall)
-            Text("WebView：${android.webkit.WebSettings.getDefaultUserAgent(context).take(90)}…", style = MaterialTheme.typography.bodySmall)
+            // 注意：主进程严禁触碰 WebView/WebSettings（否则会抢占 WebView data dir 锁，导致 :web Worker 进程创建 WebView 失败），
+            // 这里只展示 :web 进程上报的能力信息。
+            val caps = vm.container.scheduler.currentCapabilities()
+            Text(
+                "WebView：${caps?.webViewVersion?.ifBlank { "未知" } ?: "未上报（开始领取后由 :web Worker 进程上报）"}" +
+                    "｜Worker pid：${caps?.pid ?: "—"}｜多 Profile：${caps?.profileSupported ?: "—"}｜后端：${caps?.backend ?: snap.isolationBackend}",
+                style = MaterialTheme.typography.bodySmall,
+            )
             OutlinedButton(onClick = {
                 try {
                     context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
