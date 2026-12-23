@@ -7,6 +7,7 @@
 *.keystore
 # 本地签名口令配置（构建脚本读取，绝不提交）
 keystore/keystore.properties
+/keystore.properties
 *.dex
 build/
 out/
