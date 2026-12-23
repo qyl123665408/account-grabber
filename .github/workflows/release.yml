@@ -100,11 +100,31 @@ jobs:
           echo "--- java ---"; java -version 2>&1
           echo "--- gradle init ---"; ls ~/.gradle/init.d 2>/dev/null || true; cat ~/.gradle/gradle.properties 2>/dev/null || true
 
+      - name: Configure Gradle repositories for CI
+        # 本机（国内网络）用阿里云镜像优先；CI 在海外，改用官方仓库，避免镜像异常导致依赖解析失败
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/ci-repos.gradle <<'EOF'
+          settingsEvaluated { settings ->
+              settings.pluginManagement.repositories.clear()
+              settings.pluginManagement.repositories.google()
+              settings.pluginManagement.repositories.mavenCentral()
+              settings.pluginManagement.repositories.gradlePluginPortal()
+              settings.dependencyResolutionManagement.repositories.clear()
+              settings.dependencyResolutionManagement.repositories.google()
+              settings.dependencyResolutionManagement.repositories.mavenCentral()
+          }
+          EOF
+          cat ~/.gradle/init.d/ci-repos.gradle
+
       - name: Build release APK
         run: |
           chmod +x gradlew
           if ! ./gradlew :app:assembleRelease --no-daemon --console=plain --info > /tmp/gradle_build.log 2>&1; then
-            grep -nE "Resource missing|status code|Could not (GET|resolve)|Received|refused|timed out|What went wrong|^e: " /tmp/gradle_build.log | head -100
+            echo "===== ksp/error context ====="
+            grep -n -iE "ksp|What went wrong|Could not|status code|refused|timed out" /tmp/gradle_build.log | head -60
+            echo "===== last 60 lines ====="
+            tail -60 /tmp/gradle_build.log
             exit 1
           fi
           tail -5 /tmp/gradle_build.log
