@@ -221,7 +221,7 @@ class MockSite(private val state: MockState) {
 
     private fun handleLogout(session: IHTTPSession): Response {
         val (s, isNew) = ensureSession(session)
-        s.loggedIn = false
+        state.rotateOnLogout(s)
         return redirect("/mock/", s.id, isNew)
     }
 

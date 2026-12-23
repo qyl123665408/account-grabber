@@ -33,15 +33,27 @@ class MockState {
     fun session(id: String): Session? = sessions[id]
 
     fun createSession(id: String): Session {
-        val n = seq.incrementAndGet()
-        val s = Session(
-            id = id,
-            account = "mock_user_%03d".format(n),
-            initialPassword = "Init@%06d".format(100000 + n * 7919 % 900000),
-            password = "",
-        )
+        val s = Session(id = id, account = "", password = "", initialPassword = "", issued = false)
+        assignNewAccount(s)
         sessions[id] = s
         return s
+    }
+
+    /** 退出登录后轮换为新账号：同一浏览器会话可继续领取下一个账号（模拟真实站点退出后重新分发） */
+    @Synchronized
+    fun rotateOnLogout(s: Session) {
+        s.loggedIn = false
+        s.issued = false
+        s.account = ""
+        s.password = ""
+        s.initialPassword = ""
+        assignNewAccount(s)
+    }
+
+    private fun assignNewAccount(s: Session) {
+        val n = seq.incrementAndGet()
+        s.account = "mock_user_%03d".format(n)
+        s.initialPassword = "Init@%06d".format(100000 + n * 7919 % 900000)
     }
 
     /** 未登录访问首页：返回 true 表示本次应分发（未被 deny 抑制） */

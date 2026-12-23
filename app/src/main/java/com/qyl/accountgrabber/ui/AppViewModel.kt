@@ -76,6 +76,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             refreshAccounts()
             refreshLogs()
             // 启动恢复：autoResumeOnLaunch 且有进行中分组时自动进入运行/停滞
+            val hasActive = runCatching { container.groupRepo.activeGroup() != null }.getOrDefault(false)
+            if (hasActive && config.value.autoResumeOnLaunch) {
+                // 先起本机 HTTP，避免 Mock 回环站点在首轮领取时连接被拒
+                container.ensureHttpServer()
+            }
             val restored = container.scheduler.restoreIfNeeded()
             if (restored.ok) {
                 AutomationService.start(app)
@@ -121,12 +126,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // ---------------- 调度控制 ----------------
 
     fun start() = scope.launch {
+        // 先起本机 HTTP，避免 Mock 回环站点在首轮领取时连接被拒
+        container.ensureHttpServer()
         val r = container.scheduler.start()
         if (r.ok) {
             container.refreshServerCaches()
             AutomationService.start(app)
             toast("已开始：${if (snapshot.value.mode.name == "PARALLEL") "无痕并行" else "串行"}（${snapshot.value.concurrency} 槽位）")
         } else {
+            container.stopHttpServer()
             toast("开始失败：${r.message}")
         }
         refreshGroups()

@@ -296,7 +296,7 @@ class Scheduler(
         groupGate.reset()
         pausedRemainingMs = emptyMap()
 
-        val g = groupRepo.activeGroup()
+        val g = groupRepo.activeGroup() ?: _snapshot.value.currentGroup?.let { cur -> groupRepo.getGroup(cur.id) }
         _snapshot.value = SchedulerSnapshot(
             state = SchedulerState.STOPPED,
             mode = mode,
@@ -524,7 +524,8 @@ class Scheduler(
         val now = time.now()
         val state = _snapshot.value.state
         val active = try {
-            groupRepo.activeGroup()
+            // 分组刚满即转为 COMPLETED：回退读取快照所记分组的真实进度，避免停滞文案仍显示旧进度
+            groupRepo.activeGroup() ?: _snapshot.value.currentGroup?.let { cur -> groupRepo.getGroup(cur.id) }
         } catch (_: Throwable) {
             null
         }
