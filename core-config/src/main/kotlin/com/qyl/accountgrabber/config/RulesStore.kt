@@ -20,6 +20,28 @@ object RulesCodec {
     fun encode(rules: Rules): String = json.encodeToString(rules)
 
     fun decode(text: String): Rules = json.decodeFromString<Rules>(text)
+
+    /** 旧版落盘规则补丁：已安装设备上的 rules.json 不含后续新增的兼容词，读取时合并并写回 */
+    private val COMPAT_CHANGE_PASSWORD_KEYWORDS = listOf("密码修改", "修改帐户密码", "修改账户密码")
+    private val BARE_LOGOUT_WORDS = setOf("退出", "注销")
+    private val COMPAT_LOGOUT_BUTTONS = listOf(
+        "退出登录", "退出登陆", "退出帐号", "退出账号", "退出当前账号", "退出当前帐号",
+        "退出此账号", "退出此帐号", "安全退出", "注销登录",
+    )
+
+    fun migrate(rules: Rules): Rules {
+        val oldSettings = rules.settings
+        val changeKeywords = oldSettings.changePasswordKeywords +
+            COMPAT_CHANGE_PASSWORD_KEYWORDS.filterNot { it in oldSettings.changePasswordKeywords }
+        val oldLogout = rules.logout
+        val safeButtons = oldLogout.buttons.filterNot { it.trim() in BARE_LOGOUT_WORDS }
+        val logoutButtons = safeButtons + COMPAT_LOGOUT_BUTTONS.filterNot { it in safeButtons }
+        if (changeKeywords == oldSettings.changePasswordKeywords && logoutButtons == oldLogout.buttons) return rules
+        return rules.copy(
+            settings = oldSettings.copy(changePasswordKeywords = changeKeywords),
+            logout = oldLogout.copy(buttons = logoutButtons),
+        )
+    }
 }
 
 class RulesStore(private val file: File) {
@@ -34,7 +56,15 @@ class RulesStore(private val file: File) {
     fun load(): Rules {
         ensureExists()
         return try {
-            RulesCodec.decode(file.readText(Charsets.UTF_8))
+            val decoded = RulesCodec.decode(file.readText(Charsets.UTF_8))
+            val merged = RulesCodec.migrate(decoded)
+            if (merged != decoded) {
+                try {
+                    file.writeText(RulesCodec.encode(merged), Charsets.UTF_8)
+                } catch (_: Throwable) {
+                }
+            }
+            merged
         } catch (_: Throwable) {
             RulesCodec.defaultRules()
         }

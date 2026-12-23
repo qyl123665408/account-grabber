@@ -42,7 +42,8 @@ data class LoginRules(
 @Serializable
 data class SettingsRules(
     val entryKeywords: List<String> = listOf("系统设置", "设置"),
-    val changePasswordKeywords: List<String> = listOf("修改密码", "更改密码", "重置密码"),
+    // 实测站点系统设置页的入口文案是“密码修改”（词序与常见写法相反），一并纳入
+    val changePasswordKeywords: List<String> = listOf("修改密码", "更改密码", "重置密码", "密码修改", "修改帐户密码", "修改账户密码"),
 )
 
 @Serializable
@@ -56,6 +57,10 @@ data class ChangePasswordRules(
 
 @Serializable
 data class LogoutRules(
-    val buttons: List<String> = listOf("退出登录", "退出", "注销"),
+    // 安全白名单（参考文档 §4.1）：不含裸“退出 / 注销”，避免误点危险操作
+    val buttons: List<String> = listOf(
+        "退出登录", "退出登陆", "退出帐号", "退出账号", "退出当前账号", "退出当前帐号",
+        "退出此账号", "退出此帐号", "安全退出", "注销登录",
+    ),
     val loggedOutMarkers: List<String> = listOf("登录", "账号登录"),
 )

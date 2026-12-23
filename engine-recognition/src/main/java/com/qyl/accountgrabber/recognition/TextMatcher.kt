@@ -22,12 +22,12 @@ data class DistributionInfo(
 object TextMatcher {
 
     private val zeroWidth = Regex("[\\u200b\\u200c\\u200d\\ufeff]")
-    private val spaces = Regex("[\\s\\u00a0]+")
-    private val punctuationTrim = charArrayOf(':', '：', '*', '＊', ' ', '\t')
+    private val spaces = Regex("[\\s\\u00a0\\u3000]+")
+    private val punctuationTrim = charArrayOf(':', '：', '*', '＊', ' ', '\t', '\u3000')
 
     fun normalize(text: String, rules: NormalizeRules = NormalizeRules()): String {
         var s = zeroWidth.replace(text, "")
-        s = s.replace('\u00a0', ' ')
+        s = s.replace('\u00a0', ' ').replace('\u3000', ' ')
         if (rules.collapseSpaces) s = spaces.replace(s, " ")
         if (rules.trim) s = s.trim()
         return s

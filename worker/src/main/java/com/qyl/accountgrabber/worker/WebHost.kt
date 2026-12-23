@@ -47,6 +47,19 @@ class WebHost(private val registry: WebSessionRegistry) {
                 registry.clearSession(req.slot)
                 ok(req)
             }
+            WorkerProtocol.T_SCROLL_BOTTOM -> {
+                val res = registry.page(req.slot).scrollToBottom()
+                ok(req, data = json.encodeToString(res))
+            }
+            WorkerProtocol.T_GO_BACK -> {
+                val res = registry.page(req.slot).goBack()
+                ok(req, data = json.encodeToString(res))
+            }
+            WorkerProtocol.T_SET_DIALOG_POLICY -> {
+                val p = json.decodeFromString(DialogPolicyPayload.serializer(), req.payload)
+                val res = registry.page(req.slot).setDialogAutoConfirm(p.mode)
+                ok(req, data = json.encodeToString(res))
+            }
             WorkerProtocol.T_SHUTDOWN -> {
                 registry.clearAllPages()
                 ok(req)

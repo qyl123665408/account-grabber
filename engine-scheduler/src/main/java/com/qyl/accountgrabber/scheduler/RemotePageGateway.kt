@@ -7,6 +7,7 @@ import com.qyl.accountgrabber.model.PageSnapshot
 import com.qyl.accountgrabber.model.TapResult
 import com.qyl.accountgrabber.model.WaitResult
 import com.qyl.accountgrabber.model.WorkerCapabilities
+import com.qyl.accountgrabber.worker.DialogPolicyPayload
 import com.qyl.accountgrabber.worker.LoadPayload
 import com.qyl.accountgrabber.worker.TapNodePayload
 import com.qyl.accountgrabber.worker.TypeIntoPayload
@@ -92,6 +93,21 @@ class RemotePageGateway(
         true
     } catch (_: Throwable) {
         false
+    }
+
+    override suspend fun scrollToBottom(): Boolean {
+        val resp = callSoft(WorkerProtocol.T_SCROLL_BOTTOM, "{}", 8000) ?: return false
+        return resp.data == "true"
+    }
+
+    override suspend fun goBack(): Boolean {
+        val resp = callSoft(WorkerProtocol.T_GO_BACK, "{}", 8000) ?: return false
+        return resp.data == "true"
+    }
+
+    override suspend fun setDialogAutoConfirm(mode: String): Boolean {
+        val resp = callSoft(WorkerProtocol.T_SET_DIALOG_POLICY, json.encodeToString(DialogPolicyPayload(mode)), 6000) ?: return false
+        return resp.data == "true"
     }
 
     companion object {

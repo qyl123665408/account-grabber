@@ -22,6 +22,21 @@ data class PageNode(
     val label: String = "",
     val tag: String = "",
     val type: String = "",
+    /** class 属性原文（用于识别自定义按钮 / 导航项等） */
+    val className: String = "",
+    val role: String = "",
+    /** 复选框是否已勾选（协议未勾选检测用） */
+    val checked: Boolean = false,
+    /** 位于弹层容器内（role=dialog/alertdialog、aria-modal=true 或 modal/dialog 等浮层） */
+    val inDialog: Boolean = false,
+    /** 语义可点击（含 uni-button/van-button/.btn 等自定义按钮） */
+    val clickable: Boolean = false,
+    /** 中心点被祖先 overflow hidden/clip 裁剪 */
+    val clipped: Boolean = false,
+    /** 视口内中心点被其他元素遮挡 */
+    val obscured: Boolean = false,
+    /** 位于 header/nav/footer/顶栏/底栏/tabbar 等导航条容器内 */
+    val inBar: Boolean = false,
     val rect: PageRect = PageRect(),
     val visible: Boolean = true,
     val enabled: Boolean = true,
@@ -75,6 +90,18 @@ data class WorkerCapabilities(
     val backend: String = "serial",
 )
 
+/** JS confirm 自动确认策略（登录/退出/切换通用适配参考 §2.3） */
+object DialogAutoConfirm {
+    const val OFF = "off"
+    const val LOGOUT_SWITCH = "logout_switch"
+
+    /** 仅退出/切换语境下的 confirm 文案允许自动确认 */
+    private val pattern = Regex("退出登录|退出当前账号|退出账号|退出帐号|切换账号|切换帐号|更换账号|更换帐号")
+
+    fun shouldAccept(mode: String, message: String?): Boolean =
+        mode == LOGOUT_SWITCH && message != null && pattern.containsMatchIn(message)
+}
+
 /** 页面操作网关：主进程通过 Worker IPC（RemotePageGateway）实现，测试可用假实现 */
 interface PageGateway {
     suspend fun ping(): WorkerCapabilities
@@ -85,4 +112,13 @@ interface PageGateway {
     suspend fun typeInto(nodeId: Int, value: String): Boolean
     suspend fun screenshot(): String?
     suspend fun clearSession(): Boolean
+
+    /** 滚动到页面底部（我的页懒加载退出入口用）；默认假实现返回 false */
+    suspend fun scrollToBottom(): Boolean = false
+
+    /** 同站历史回退一次（二级页找不到入口时）；默认不支持 */
+    suspend fun goBack(): Boolean = false
+
+    /** 设置 window.confirm 自动确认策略（DialogAutoConfirm.OFF / LOGOUT_SWITCH）；默认不支持 */
+    suspend fun setDialogAutoConfirm(mode: String): Boolean = false
 }

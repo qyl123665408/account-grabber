@@ -23,6 +23,9 @@ class MockState {
     @Volatile var denyRemaining: Int = 0
     @Volatile var totalVisits: Int = 0
 
+    /** Mock 站点页面变体：standard（默认简洁表单） / uni（仿实测 uni-app 站点：页头登录干扰、屏幕外隐藏表单、自定义按钮、我的/系统设置分层导航、JS confirm 退出） */
+    @Volatile var variant: String = "standard"
+
     // 更新测试钩子（/mock/update.json）
     @Volatile var updateVersionCode: Int = 2
     @Volatile var updateVersionName: String = "1.0.1"
@@ -89,6 +92,7 @@ class MockState {
         sb.append("\"sessions\":").append(sessions.size).append(",")
         sb.append("\"denyRemaining\":").append(denyRemaining).append(",")
         sb.append("\"totalVisits\":").append(totalVisits).append(",")
+        sb.append("\"variant\":\"").append(variant).append("\",")
         sb.append("\"updateVersionCode\":").append(updateVersionCode).append(",")
         sb.append("\"updateVersionName\":\"").append(updateVersionName).append("\",")
         sb.append("\"updateForce\":").append(updateForce).append(",")

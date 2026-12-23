@@ -11,6 +11,7 @@ import com.qyl.accountgrabber.model.SystemTimeSource
 import com.qyl.accountgrabber.model.TaskState
 import com.qyl.accountgrabber.model.TimeSource
 import com.qyl.accountgrabber.model.UrlRules
+import com.qyl.accountgrabber.recognition.AuthRecognizer
 import com.qyl.accountgrabber.recognition.DistributionInfo
 import com.qyl.accountgrabber.recognition.DomTextRecognizer
 import com.qyl.accountgrabber.recognition.FieldAssociator
@@ -33,7 +34,7 @@ class ClaimFlow(
     private val time: TimeSource = SystemTimeSource,
 ) {
 
-    private class RunState(val ctx: ClaimContext) {
+    private class RunState(val ctx: ClaimContext, val auth: AuthFlow) {
         val rules: Rules get() = ctx.rules
         val config get() = ctx.config
         val machine = ClaimStateMachine(TaskState.IDLE)
@@ -44,7 +45,18 @@ class ClaimFlow(
     }
 
     suspend fun run(ctx: ClaimContext): ClaimOutcome {
-        val st = RunState(ctx)
+        val auth = AuthFlow(
+            gateway = gateway,
+            rules = ctx.rules,
+            time = time,
+            log = { tag, msg ->
+                try {
+                    trace.log(LogLevel.INFO, tag, msg, ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot)
+                } catch (_: Throwable) {
+                }
+            },
+        )
+        val st = RunState(ctx, auth)
         return try {
             setState(st, TaskState.PREPARE)
             // 步骤 0–2：加载 + 残留登录态预检 + 等待分发（失败按重试次数重载重试）
@@ -124,16 +136,16 @@ class ClaimFlow(
         }
         var snap = gateway.snapshot()
         var dist = recognition.extractDistribution(snap, rules)
-        if (dist.anyFound || !isLoggedIn(snap, rules)) return
+        if (dist.anyFound || !AuthRecognizer.isLoggedIn(snap, rules)) return
 
-        // 步骤 0：异常残留登录态 → 先尝试退出；退出失败则清理槽位会话并重新加载
-        trace.log(LogLevel.WARN, "PREPARE", "检测到异常残留登录态，先尝试退出", ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot)
-        val logoutBtn = FieldAssociator.findButton(snap, rules.logout.buttons, rules = rules.normalize)
-        if (logoutBtn != null) {
-            tap(st, logoutBtn.id)
-            val ok = waitSnapshot(st, 2000) { s -> isLoggedOut(s, rules) }
-            if (ok != null) return
+        // 步骤 0：异常残留登录态 → 用通用退出/切换助手处理；失败则清理槽位会话并重新加载
+        trace.log(LogLevel.WARN, "PREPARE", "检测到异常残留登录态，先尝试退出/切换", ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot)
+        val loggedOut = try {
+            st.auth.logoutOrSwitch(timeoutMs = 3500, maxNavDepth = 1)
+        } catch (_: Throwable) {
+            false
         }
+        if (loggedOut) return
         gateway.clearSession()
         trace.log(LogLevel.WARN, "PREPARE", "退出失败，已清空槽位会话并重新加载", ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot)
         loadRes = gateway.load(url, ctx.config.pageLoadTimeoutMs)
@@ -142,7 +154,7 @@ class ClaimFlow(
         }
         snap = gateway.snapshot()
         dist = recognition.extractDistribution(snap, rules)
-        if (!dist.anyFound && isLoggedIn(snap, rules)) {
+        if (!dist.anyFound && AuthRecognizer.isLoggedIn(snap, rules)) {
             throw StepFailure(TaskState.PREPARE, FailureType.UNKNOWN, "清理槽位会话后仍处于登录态")
         }
     }
@@ -197,28 +209,16 @@ class ClaimFlow(
         val dist = st.dist!!
         RetryPolicy.run(ctx.config.retryCount, { a, t, f -> onAttemptFailed(st, TaskState.LOGIN, a, t, f) }) { _ ->
             setState(st, TaskState.LOGIN)
-            var snap = gateway.snapshot()
-            // 上一轮其实已登录成功（标志出现慢）→ 直接通过
-            if (isLoggedIn(snap, rules)) return@run
-            var acc = FieldAssociator.findInput(snap, rules.login.accountLabels, rules = rules.normalize)
-            var pwd = FieldAssociator.findInput(snap, rules.login.passwordLabels, excludeIds = setOfNotNull(acc?.id), rules = rules.normalize)
-            if (acc == null || pwd == null) {
-                // 节点可能失效：重取一次快照，不计入步骤重试
-                snap = gateway.snapshot()
-                acc = FieldAssociator.findInput(snap, rules.login.accountLabels, rules = rules.normalize)
-                pwd = FieldAssociator.findInput(snap, rules.login.passwordLabels, excludeIds = setOfNotNull(acc?.id), rules = rules.normalize)
+            try {
+                st.auth.login(
+                    account = dist.account!!,
+                    password = dist.initPassword!!,
+                    timeoutMs = ctx.config.stepTimeoutMs,
+                    onBeforeSubmit = { st.loginAttempted = true },
+                )
+            } catch (e: AuthException) {
+                throw StepFailure(TaskState.LOGIN, FailureType.LOGIN_FAILED, e.message ?: "登录失败")
             }
-            if (acc == null || pwd == null) {
-                throw StepFailure(TaskState.LOGIN, FailureType.LOGIN_FAILED, "未找到账号或密码输入框")
-            }
-            st.loginAttempted = true
-            if (!gateway.typeInto(acc.id, dist.account!!)) throw StepFailure(TaskState.LOGIN, FailureType.LOGIN_FAILED, "填写账号失败（输入框失效）")
-            if (!gateway.typeInto(pwd.id, dist.initPassword!!)) throw StepFailure(TaskState.LOGIN, FailureType.LOGIN_FAILED, "填写初始密码失败（输入框失效）")
-            val btn = FieldAssociator.findButton(snap, rules.login.submitButtons, excludeIds = setOf(acc.id, pwd.id), rules = rules.normalize)
-                ?: throw StepFailure(TaskState.LOGIN, FailureType.LOGIN_FAILED, "未找到登录按钮")
-            if (!tap(st, btn.id)) throw StepFailure(TaskState.LOGIN, FailureType.LOGIN_FAILED, "点击登录按钮失败")
-            val wait = gateway.waitForText(rules.login.successMarkers, ctx.config.stepTimeoutMs)
-            if (!wait.matched) throw StepFailure(TaskState.LOGIN, FailureType.LOGIN_FAILED, "点击登录后未出现登录成功标志")
         }
     }
 
@@ -230,33 +230,36 @@ class ClaimFlow(
         RetryPolicy.run(ctx.config.retryCount, { a, t, f -> onAttemptFailed(st, TaskState.OPEN_SETTINGS, a, t, f) }) { _ ->
             setState(st, TaskState.OPEN_SETTINGS)
             var snap = gateway.snapshot()
-            if (findOldPasswordInput(snap, rules) != null) return@run
+            if (findNewPasswordInput(snap, rules) != null) return@run
             // 先点「系统设置/设置」
-            val entry = FieldAssociator.findButton(snap, rules.settings.entryKeywords, rules = rules.normalize)
+            val entry = FieldAssociator.findActionButton(snap, rules.settings.entryKeywords, rules = rules.normalize)
             if (entry != null) {
                 tap(st, entry.id)
                 val next = waitSnapshot(st, ctx.config.stepTimeoutMs) { s ->
-                    findOldPasswordInput(s, rules) != null ||
+                    findNewPasswordInput(s, rules) != null ||
                         TextMatcher.firstMatchedKeyword(s.pageText, rules.settings.changePasswordKeywords, rules.normalize) != null
                 }
                 if (next != null) snap = next
             }
-            if (findOldPasswordInput(snap, rules) == null) {
-                val cp = FieldAssociator.findButton(snap, rules.settings.changePasswordKeywords, rules = rules.normalize)
+            if (findNewPasswordInput(snap, rules) == null) {
+                val cp = FieldAssociator.findActionButton(snap, rules.settings.changePasswordKeywords, rules = rules.normalize)
                 if (cp != null) {
                     tap(st, cp.id)
-                    val next = waitSnapshot(st, ctx.config.stepTimeoutMs) { s -> findOldPasswordInput(s, rules) != null }
+                    val next = waitSnapshot(st, ctx.config.stepTimeoutMs) { s -> findNewPasswordInput(s, rules) != null }
                     if (next != null) snap = next
                 }
             }
-            if (findOldPasswordInput(snap, rules) == null) {
-                throw StepFailure(TaskState.OPEN_SETTINGS, FailureType.CHANGE_PASSWORD_FAILED, "未找到「修改密码」入口或原密码输入框")
+            if (findNewPasswordInput(snap, rules) == null) {
+                throw StepFailure(TaskState.OPEN_SETTINGS, FailureType.CHANGE_PASSWORD_FAILED, "未找到「修改密码」入口或新密码输入框")
             }
         }
     }
 
     private fun findOldPasswordInput(snap: PageSnapshot, rules: Rules) =
         FieldAssociator.findInput(snap, rules.changePassword.oldPasswordLabels, rules = rules.normalize)
+
+    private fun findNewPasswordInput(snap: PageSnapshot, rules: Rules) =
+        FieldAssociator.findInput(snap, rules.changePassword.newPasswordLabels, rules = rules.normalize)
 
     // ---------------- 步骤 5：修改密码 ----------------
 
@@ -281,15 +284,20 @@ class ClaimFlow(
             val old = assigned["old"]
             val new = assigned["new"]
             val confirm = assigned["confirm"]
-            if (old == null || new == null || confirm == null) {
-                throw StepFailure(TaskState.CHANGE_PASSWORD, FailureType.CHANGE_PASSWORD_FAILED, "未找到原密码/新密码/确认密码输入框")
+            if (new == null || confirm == null) {
+                throw StepFailure(TaskState.CHANGE_PASSWORD, FailureType.CHANGE_PASSWORD_FAILED, "未找到新密码/确认密码输入框")
             }
-            if (!gateway.typeInto(old.id, dist.initPassword!!)) throw StepFailure(TaskState.CHANGE_PASSWORD, FailureType.CHANGE_PASSWORD_FAILED, "填写原密码失败")
+            if (old == null) {
+                // 实测站点改密页只有“请输入新密码 / 请确认新密码”，并提示“首次修改将使用本机保存的原密码”
+                val savedHint = snap.pageText.contains("本机保存的原密码") || snap.pageText.contains("使用本机保存")
+                if (!savedHint) throw StepFailure(TaskState.CHANGE_PASSWORD, FailureType.CHANGE_PASSWORD_FAILED, "未找到原密码输入框")
+            }
+            if (old != null && !gateway.typeInto(old.id, dist.initPassword!!)) throw StepFailure(TaskState.CHANGE_PASSWORD, FailureType.CHANGE_PASSWORD_FAILED, "填写原密码失败")
             if (!gateway.typeInto(new.id, newPassword)) throw StepFailure(TaskState.CHANGE_PASSWORD, FailureType.CHANGE_PASSWORD_FAILED, "填写新密码失败")
             if (!gateway.typeInto(confirm.id, newPassword)) throw StepFailure(TaskState.CHANGE_PASSWORD, FailureType.CHANGE_PASSWORD_FAILED, "填写确认密码失败")
-            val btn = FieldAssociator.findButton(
+            val btn = FieldAssociator.findActionButton(
                 snap, rules.changePassword.submitButtons,
-                excludeIds = setOf(old.id, new.id, confirm.id), rules = rules.normalize,
+                excludeIds = setOfNotNull(old?.id, new.id, confirm.id), rules = rules.normalize,
             ) ?: throw StepFailure(TaskState.CHANGE_PASSWORD, FailureType.CHANGE_PASSWORD_FAILED, "未找到改密提交按钮")
             if (!tap(st, btn.id)) throw StepFailure(TaskState.CHANGE_PASSWORD, FailureType.CHANGE_PASSWORD_FAILED, "点击改密提交按钮失败")
             val wait = gateway.waitForText(rules.changePassword.successMarkers, ctx.config.stepTimeoutMs)
@@ -302,22 +310,12 @@ class ClaimFlow(
     private suspend fun runLogout(st: RunState) {
         val ctx = st.ctx
         val rules = st.rules
-        val confirmWords = listOf("确认退出", "确定退出", "是否退出", "确定要退出")
         RetryPolicy.run(ctx.config.retryCount, { a, t, f -> onAttemptFailed(st, TaskState.LOGOUT, a, t, f) }) { _ ->
             setState(st, TaskState.LOGOUT)
-            val snap = gateway.snapshot()
-            if (isLoggedOut(snap, rules)) return@run
-            val btn = FieldAssociator.findButton(snap, rules.logout.buttons, rules = rules.normalize)
-                ?: throw StepFailure(TaskState.LOGOUT, FailureType.LOGOUT_FAILED, "未找到退出登录按钮")
-            if (!tap(st, btn.id)) throw StepFailure(TaskState.LOGOUT, FailureType.LOGOUT_FAILED, "点击退出登录按钮失败")
-            val first = waitSnapshot(st, ctx.config.stepTimeoutMs) { s ->
-                isLoggedOut(s, rules) || TextMatcher.firstMatchedKeyword(s.pageText, confirmWords, rules.normalize) != null
-            } ?: throw StepFailure(TaskState.LOGOUT, FailureType.LOGOUT_FAILED, "退出后未见未登录标志")
-            if (!isLoggedOut(first, rules)) {
-                val confirmBtn = FieldAssociator.findButton(first, confirmWords + rules.changePassword.submitButtons, rules = rules.normalize)
-                if (confirmBtn != null) tap(st, confirmBtn.id)
-                val ok = waitSnapshot(st, ctx.config.stepTimeoutMs) { s -> isLoggedOut(s, rules) }
-                if (ok == null) throw StepFailure(TaskState.LOGOUT, FailureType.LOGOUT_FAILED, "确认退出后未见未登录标志")
+            try {
+                st.auth.logoutOrSwitch(timeoutMs = ctx.config.stepTimeoutMs.coerceAtLeast(10000), maxNavDepth = 4)
+            } catch (e: AuthException) {
+                throw StepFailure(TaskState.LOGOUT, FailureType.LOGOUT_FAILED, e.message ?: "退出登录失败")
             }
         }
     }
@@ -360,14 +358,10 @@ class ClaimFlow(
             var loggedOut = false
             try {
                 val snap = gateway.snapshot()
-                if (isLoggedOut(snap, st.rules)) {
+                if (AuthRecognizer.isLoggedOut(snap, st.rules)) {
                     loggedOut = true
                 } else {
-                    val btn = FieldAssociator.findButton(snap, st.rules.logout.buttons, rules = st.rules.normalize)
-                    if (btn != null) {
-                        tap(st, btn.id)
-                        loggedOut = waitSnapshot(st, 2500) { s -> isLoggedOut(s, st.rules) } != null
-                    }
+                    loggedOut = st.auth.logoutOrSwitch(timeoutMs = 2500, maxNavDepth = 1)
                 }
             } catch (_: Throwable) {
             }
@@ -496,17 +490,9 @@ class ClaimFlow(
         return acc != null && pwd != null
     }
 
-    /** 已登录：出现登录后标志（系统设置/退出登录等）且页面不是登录表单 */
-    private fun isLoggedIn(snap: PageSnapshot, rules: Rules): Boolean {
-        val hasMarker = TextMatcher.firstMatchedKeyword(snap.pageText, rules.login.successMarkers, rules.normalize) != null
-        if (!hasMarker) return false
-        return !hasLoginInputs(snap, rules)
-    }
+    /** 已登录（委托通用识别，含兜底） */
+    private fun isLoggedIn(snap: PageSnapshot, rules: Rules): Boolean = AuthRecognizer.isLoggedIn(snap, rules)
 
-    /** 未登录：不满足已登录条件，且出现登录入口/登录框/未登录标志 */
-    private fun isLoggedOut(snap: PageSnapshot, rules: Rules): Boolean {
-        if (isLoggedIn(snap, rules)) return false
-        if (hasLoginInputs(snap, rules)) return true
-        return TextMatcher.firstMatchedKeyword(snap.pageText, rules.logout.loggedOutMarkers, rules.normalize) != null
-    }
+    /** 未登录（委托通用识别，含兜底） */
+    private fun isLoggedOut(snap: PageSnapshot, rules: Rules): Boolean = AuthRecognizer.isLoggedOut(snap, rules)
 }

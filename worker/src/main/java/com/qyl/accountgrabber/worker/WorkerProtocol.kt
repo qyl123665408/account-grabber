@@ -29,6 +29,11 @@ object WorkerProtocol {
     const val T_TYPE_INTO = "typeInto"
     const val T_SCREENSHOT = "screenshot"
     const val T_CLEAR_SESSION = "clearSession"
+
+    /** 通用登录/退出/切换适配新增：滚到底部 / 历史回退 / JS confirm 策略 */
+    const val T_SCROLL_BOTTOM = "scrollBottom"
+    const val T_GO_BACK = "goBack"
+    const val T_SET_DIALOG_POLICY = "setDialogPolicy"
     const val T_SHUTDOWN = "shutdown"
 }
 
@@ -61,3 +66,6 @@ data class TypeIntoPayload(val nodeId: Int, val value: String)
 
 @Serializable
 data class BackendPayload(val backend: String = "auto")
+
+@Serializable
+data class DialogPolicyPayload(val mode: String = "off")

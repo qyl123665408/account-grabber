@@ -10,8 +10,91 @@ object DomScripts {
     val SNAPSHOT = """
 (function(){
   try {
-    function norm(s){ return String(s||'').replace(/\u200b/g,'').replace(/\s+/g,' ').trim(); }
+    function norm(s){ return String(s||'').replace(/[\u200b\u200c\u200d\ufeff]/g,'').replace(/[\s\u00a0\u3000]+/g,' ').trim(); }
     var winW = window.innerWidth || 0, winH = window.innerHeight || 0;
+    var visCache = new Map();
+    function styleVisible(el){
+      if (!el || el.nodeType !== 1) return true;
+      if (visCache.has(el)) return visCache.get(el);
+      var cs;
+      try { cs = window.getComputedStyle(el); } catch (e) { visCache.set(el, true); return true; }
+      var ok = !!cs && cs.display !== 'none' && cs.visibility !== 'hidden' && cs.visibility !== 'collapse' && parseFloat(cs.opacity) > 0.01;
+      if (ok && el.parentElement && el.parentElement !== document.documentElement) ok = styleVisible(el.parentElement);
+      visCache.set(el, ok);
+      return ok;
+    }
+    var dialogCache = new Map();
+    function inDialog(el){
+      if (dialogCache.has(el)) return dialogCache.get(el);
+      var cur = el, depth = 0, res = false;
+      while (cur && cur.nodeType === 1 && depth <= 12) {
+        var role = String(cur.getAttribute('role') || '').toLowerCase();
+        var ariaModal = String(cur.getAttribute('aria-modal') || '').toLowerCase();
+        if (role === 'dialog' || role === 'alertdialog' || ariaModal === 'true') { res = true; break; }
+        var clsId = (String(cur.getAttribute('class') || '') + ' ' + String(cur.id || '')).toLowerCase();
+        if (/(modal|dialog|popup|sheet|confirm|alert|overlay)/.test(clsId)) {
+          var cs2; try { cs2 = window.getComputedStyle(cur); } catch (e2) { cs2 = null; }
+          var pos = cs2 ? cs2.position : '';
+          var rr = cur.getBoundingClientRect();
+          if (pos === 'fixed' || pos === 'absolute' || (winH > 0 && rr.height > 0 && rr.height < winH * 0.92)) { res = true; break; }
+        }
+        cur = cur.parentElement; depth++;
+      }
+      dialogCache.set(el, res);
+      return res;
+    }
+    var barCache = new Map();
+    function inBar(el){
+      if (barCache.has(el)) return barCache.get(el);
+      var cur = el, depth = 0, res = false;
+      while (cur && cur.nodeType === 1 && depth <= 12) {
+        var tg = cur.tagName ? cur.tagName.toLowerCase() : '';
+        if (tg === 'header' || tg === 'nav' || tg === 'footer') { res = true; break; }
+        var clsId = (String(cur.getAttribute('class') || '') + ' ' + String(cur.id || '')).toLowerCase();
+        if (/(^|[\s_-])(topbar|top-bar|navbar|nav-bar|tabbar|tab-bar|bottombar|bottom-bar|bottom-nav|u-tabbar|uni-tabbar|footer|header)(\s|$|[-_])/.test(clsId)) { res = true; break; }
+        cur = cur.parentElement; depth++;
+      }
+      barCache.set(el, res);
+      return res;
+    }
+    function isClipped(el, r){
+      var cur = el.parentElement, depth = 0;
+      while (cur && cur.nodeType === 1 && depth <= 30) {
+        var cs; try { cs = window.getComputedStyle(cur); } catch (e) { break; }
+        if (cs && (cs.overflow === 'hidden' || cs.overflow === 'clip' || cs.overflowX === 'hidden' || cs.overflowX === 'clip' || cs.overflowY === 'hidden' || cs.overflowY === 'clip')) {
+          var pr = cur.getBoundingClientRect();
+          if (pr.width > 0 && pr.height > 0) {
+            var ccx = r.left + r.width / 2, ccy = r.top + r.height / 2;
+            if (ccx < pr.left || ccx > pr.right || ccy < pr.top || ccy > pr.bottom) return true;
+          }
+        }
+        cur = cur.parentElement; depth++;
+      }
+      return false;
+    }
+    function isObscured(el, r){
+      try {
+        var cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+        if (cx < 0 || cy < 0 || cx > winW || cy > winH) return false;
+        var top = document.elementFromPoint(cx, cy);
+        if (!top) return false;
+        if (top === el || el.contains(top) || top.contains(el)) return false;
+        return true;
+      } catch (e) { return false; }
+    }
+    function isSemanticClickable(tag, role, cls, cs, el){
+      if (tag === 'button' || tag === 'a' || tag === 'input' || tag === 'textarea' || tag === 'select') return true;
+      if (role === 'button') return true;
+      if (/-button$/.test(tag) || /^button-/.test(tag) || tag === 'uni-button' || tag === 'van-button' || tag === 'taro-button-core') return true;
+      var toks = String(cls || '').toLowerCase().split(/\s+/);
+      for (var t = 0; t < toks.length; t++) {
+        var tk = toks[t];
+        if (!tk) continue;
+        if (tk === 'btn' || tk === 'button' || tk === 'submit' || tk.indexOf('btn-') === 0 || tk.indexOf('btn_') === 0 || /-btn$/.test(tk)) return true;
+      }
+      if (typeof el.onclick === 'function') return true;
+      return !!(cs && cs.cursor === 'pointer');
+    }
     var all = document.querySelectorAll('body *');
     var registry = [];
     var nodes = [];
@@ -22,7 +105,7 @@ object DomScripts {
       if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'meta' || tag === 'link' || tag === 'head') continue;
       var cs;
       try { cs = window.getComputedStyle(el); } catch (e) { continue; }
-      if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) continue;
+      if (!styleVisible(el)) continue;
       var r = el.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) continue;
       var rawText = '';
@@ -31,11 +114,16 @@ object DomScripts {
         if (ch.nodeType === 3) rawText += ch.nodeValue + ' ';
       }
       rawText = norm(rawText);
+      // 自定义按钮（uni-button / van-button / .btn 等）的文字常包在子元素里，直接文本节点为空：回读 innerText
+      if (!rawText && isSemanticClickable(tag, String(el.getAttribute('role') || '').toLowerCase(), String(el.getAttribute('class') || ''), cs, el)) {
+        var inner = norm(el.innerText || el.textContent || '');
+        if (inner && inner.length <= 40) rawText = inner;
+      }
       var editable = (tag === 'input' || tag === 'textarea' || tag === 'select');
       var inputValue = '';
       var inputLength = 0;
       if (tag === 'input') {
-        var type = (el.getAttribute('type') || 'text').toLowerCase();
+        var type = String(el.getAttribute('type') || 'text').toLowerCase();
         var v = el.value || '';
         inputLength = v.length;
         inputValue = (type === 'password') ? new Array(v.length + 1).join('\u2022') : v;
@@ -51,9 +139,11 @@ object DomScripts {
           if (lb) label = norm(lb.innerText || lb.textContent);
         } catch (e2) {}
       }
-      var clickable = (tag === 'button' || tag === 'a' || tag === 'input' || tag === 'textarea' || tag === 'select' ||
-        el.getAttribute('role') === 'button' || typeof el.onclick === 'function' || cs.cursor === 'pointer');
-      if (!rawText && !editable && !label && !clickable) continue;
+      var cls = String(el.getAttribute('class') || '');
+      var role = String(el.getAttribute('role') || '').toLowerCase();
+      var allClickable = (tag === 'button' || tag === 'a' || tag === 'input' || tag === 'textarea' || tag === 'select' ||
+        role === 'button' || typeof el.onclick === 'function' || (cs && cs.cursor === 'pointer'));
+      if (!rawText && !editable && !label && !allClickable) continue;
       var inViewport = (r.bottom > 0 && r.right > 0 && r.top < winH && r.left < winW);
       var disabled = (el.disabled === true) || (el.getAttribute('aria-disabled') === 'true');
       registry.push(el);
@@ -63,6 +153,14 @@ object DomScripts {
         label: label,
         tag: tag,
         type: (el.getAttribute('type') || ''),
+        className: cls,
+        role: role,
+        checked: el.checked === true,
+        inDialog: inDialog(el),
+        clickable: isSemanticClickable(tag, role, cls, cs, el),
+        clipped: inViewport ? isClipped(el, r) : false,
+        obscured: (inViewport && (editable || rawText.length > 0 || label.length > 0)) ? isObscured(el, r) : false,
+        inBar: inBar(el),
         rect: { x: r.left, y: r.top, width: r.width, height: r.height },
         visible: true,
         enabled: !disabled,
@@ -87,6 +185,19 @@ object DomScripts {
   } catch (e) {
     return JSON.stringify({ error: String(e) });
   }
+})()
+""".trimIndent()
+
+    /** 滚动到页面底部（我的页列表懒加载“退出登录”时用） */
+    val SCROLL_BOTTOM = """
+(function(){
+  try {
+    var sc = document.scrollingElement || document.documentElement;
+    var h = Math.max(document.body ? document.body.scrollHeight : 0, sc ? sc.scrollHeight : 0, window.innerHeight || 0);
+    try { window.scrollTo(0, h); } catch (e) {}
+    if (sc) { try { sc.scrollTop = h; } catch (e2) {} }
+    return String(window.scrollY || (sc ? sc.scrollTop : 0) || 0);
+  } catch (e) { return '0'; }
 })()
 """.trimIndent()
 
@@ -138,6 +249,7 @@ object DomScripts {
     if (desc && desc.set) { desc.set.call(el, value); } else { el.value = value; }
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
+    if (String(el.value) !== String(value)) return 'TYPE_MISMATCH';
     return 'TYPE_OK';
   } catch (e) { return 'ERROR:' + String(e); }
 })()

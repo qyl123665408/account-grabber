@@ -11,7 +11,9 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.View
 import android.webkit.CookieManager
+import android.webkit.JsResult
 import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -21,6 +23,7 @@ import android.webkit.WebViewClient
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.qyl.accountgrabber.model.DialogAutoConfirm
 import com.qyl.accountgrabber.model.LoadResult
 import com.qyl.accountgrabber.model.PageSnapshot
 import com.qyl.accountgrabber.model.TapResult
@@ -54,6 +57,10 @@ class WebPage(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private var loadDeferred: CompletableDeferred<LoadResult>? = null
+
+    /** window.confirm 自动确认策略：仅退出/切换流程期间为 LOGOUT_SWITCH，其余一律不确认 */
+    @Volatile
+    private var dialogAutoConfirmMode: String = DialogAutoConfirm.OFF
 
     val webView: WebView = WebView(context)
 
@@ -93,6 +100,21 @@ class WebPage(
                             )
                         }
                     }
+                }
+            }
+        }
+        // 原生 JS confirm：只有退出/切换语境且文案命中白名单才自动确认，其余按取消处理（不弹系统框）
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
+                return try {
+                    if (DialogAutoConfirm.shouldAccept(dialogAutoConfirmMode, message)) {
+                        result?.confirm()
+                    } else {
+                        result?.cancel()
+                    }
+                    true
+                } catch (_: Throwable) {
+                    false
                 }
             }
         }
@@ -264,6 +286,32 @@ class WebPage(
         return res == "TYPE_OK"
     }
 
+    /** 滚动到页面底部（我的页懒加载退出入口）；返回是否执行成功 */
+    suspend fun scrollToBottom(): Boolean {
+        val res = evaluateJsString(DomScripts.SCROLL_BOTTOM, 3000) ?: return false
+        delay(300)
+        return true
+    }
+
+    /** 同站历史回退一次 */
+    suspend fun goBack(): Boolean {
+        val ok = withContext(Dispatchers.Main.immediate) {
+            if (webView.canGoBack()) {
+                webView.goBack()
+                true
+            } else false
+        }
+        if (ok) delay(500)
+        return ok
+    }
+
+    /** 设置 JS confirm 自动确认策略，仅接受 DialogAutoConfirm 常量 */
+    fun setDialogAutoConfirm(mode: String): Boolean {
+        if (mode != DialogAutoConfirm.OFF && mode != DialogAutoConfirm.LOGOUT_SWITCH) return false
+        dialogAutoConfirmMode = mode
+        return true
+    }
+
     suspend fun screenshot(): String? = withContext(Dispatchers.Main.immediate) {
         try {
             if (webView.width <= 0 || webView.height <= 0) {
@@ -306,7 +354,7 @@ class WebPage(
 /** 文本归一化：trim、折叠空白、去零宽字符（识别与等待共用） */
 object TextNormalize {
     private val zeroWidth = Regex("[\\u200b\\u200c\\u200d\\ufeff]")
-    private val spaces = Regex("\\s+")
+    private val spaces = Regex("[\\s\\u00a0\\u3000]+")
 
     fun normalize(text: String): String {
         var s = zeroWidth.replace(text, "")

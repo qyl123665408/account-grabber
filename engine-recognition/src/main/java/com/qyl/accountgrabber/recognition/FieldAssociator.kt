@@ -173,4 +173,23 @@ object FieldAssociator {
         if (scored.isEmpty()) return null
         return scored.sortedWith(compareBy<Scored> { it.kwIndex }.thenByDescending { it.score }.thenBy { it.node.rect.area }).first().node
     }
+
+    /**
+     * 找可执行控件按钮：优先只在可点击节点（button/a/input submit/clickable）里按 findButton 打分，
+     * 找不到再退回全量文本匹配。避免说明文字（如“首次修改将使用本机保存的原密码”含“保存”）因关键词顺序抢走真正的提交按钮。
+     */
+    fun findActionButton(
+        snapshot: PageSnapshot,
+        keywords: List<String>,
+        excludeIds: Set<Int> = emptySet(),
+        rules: NormalizeRules = NormalizeRules(),
+    ): PageNode? {
+        val controls = snapshot.copy(nodes = snapshot.nodes.filter { n ->
+            if (!n.visible || !n.enabled) return@filter false
+            val tag = n.tag.lowercase()
+            val submitInput = tag == "input" && n.type.lowercase() in setOf("submit", "button")
+            submitInput || tag == "button" || tag == "a" || n.clickable || n.role.equals("button", true)
+        })
+        return findButton(controls, keywords, excludeIds, rules) ?: findButton(snapshot, keywords, excludeIds, rules)
+    }
 }

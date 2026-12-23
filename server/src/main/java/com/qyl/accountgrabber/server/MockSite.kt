@@ -74,6 +74,14 @@ class MockSite(private val state: MockState) {
             uri == "/mock/control" -> handleControl(session)
             uri == "/mock/update.json" -> handleUpdateJson(session)
             uri == "/mock/update.apk" -> handleUpdateApk()
+            uri == "/mock/uni/login" && method == Method.POST -> handleUniLogin(session)
+            uri == "/mock/uni/login" -> handleUniLoginPage(session, error = null)
+            uri == "/mock/uni/change" && method == Method.POST -> handleUniChange(session)
+            uri == "/mock/uni/change" -> handleUniChangePage(session)
+            uri == "/mock/uni/logout" && method == Method.POST -> handleUniLogout(session)
+            uri == "/mock/uni/settings" -> handleUniSettings(session)
+            uri == "/mock/uni/me" -> handleUniMe(session)
+            uri == "/mock/uni" -> handleUniHome(session)
             uri == "/mock/login" && method == Method.POST -> handleLogin(session)
             uri == "/mock/change" && method == Method.POST -> handleChange(session)
             uri == "/mock/logout" && method == Method.POST -> handleLogout(session)
@@ -86,6 +94,7 @@ class MockSite(private val state: MockState) {
     // ---------------- 页面 ----------------
 
     private fun handleHome(session: IHTTPSession): Response {
+        if (state.variant == "uni") return handleUniHome(session)
         val (s, isNew) = ensureSession(session)
         if (s.loggedIn) return redirect("/mock/settings", s.id, isNew)
         val issued = state.tryIssue(s)
@@ -225,6 +234,215 @@ class MockSite(private val state: MockState) {
         return redirect("/mock/", s.id, isNew)
     }
 
+    // ---------------- uni 变体（仿实测站点布局，供登录/退出/切换适配真机验收） ----------------
+    // 特征：红色顶栏 + 页头“登录”干扰入口；屏幕外隐藏第二套表单；登录提交按钮为折叠下方的 <uni-button>；
+    // “我的”页头部“请登录/账号”，列表含“系统设置”，“退出登录”在页面底部且走 JS confirm；
+    // 系统设置页：密码修改 / 绑定手机 / 更换帐号 / 找回帐号；改密页只有新密码+确认新密码。
+
+    private val uniCss = "*{box-sizing:border-box}" +
+        "body{margin:0;padding:0 0 64px;background:#f6f6f6;font-family:sans-serif;color:#222}" +
+        ".header{background:#e8382f;color:#fff;padding:14px 16px;display:flex;align-items:center;justify-content:space-between;font-size:18px}" +
+        ".header .back{color:#fff;font-size:22px;width:28px;cursor:pointer}" +
+        ".header .title{font-weight:bold}" +
+        ".header .login-link{color:#fff;font-size:14px;text-decoration:none;border:1px solid rgba(255,255,255,.7);padding:4px 10px;border-radius:14px}" +
+        ".profile{background:#e8382f;color:#fff;padding:24px 18px 28px}" +
+        ".profile .big{font-size:20px;font-weight:bold}.profile .sub{font-size:13px;opacity:.9;margin-top:6px}" +
+        ".list{margin-top:10px;background:#fff}" +
+        ".cell{display:flex;justify-content:space-between;align-items:center;padding:16px;border-bottom:1px solid #eee;font-size:16px;color:#222;text-decoration:none;cursor:pointer}" +
+        ".cell .arrow{color:#bbb}" +
+        ".card{background:#fff;margin:10px;padding:14px;border-radius:8px}" +
+        "input{display:block;width:100%;padding:12px 14px;margin:8px 0;font-size:16px;border:1px solid #ddd;border-radius:20px;background:#f7f7f7}" +
+        "uni-button,.uni-button{display:block;background:#e8382f;color:#fff;text-align:center;padding:13px 0;border-radius:24px;font-size:17px;margin:18px 0 8px;cursor:pointer;border:none;width:100%}" +
+        ".link{color:#e8382f;text-align:center;display:block;margin:10px 0;font-size:14px}" +
+        ".plain-link{color:#888;text-align:center;display:block;font-size:14px}" +
+        ".error{background:#fff3f3;color:#d33;padding:10px 14px;font-size:14px}" +
+        ".tabbar{position:fixed;left:0;right:0;bottom:0;height:56px;background:#fff;border-top:1px solid #eee;display:flex}" +
+        ".tabbar a{flex:1;text-align:center;padding-top:16px;color:#666;text-decoration:none;font-size:14px}" +
+        ".tabbar a.active{color:#e8382f}" +
+        ".logout-outline{margin:16px;border:1px solid #eee;border-radius:10px;background:#fff}" +
+        ".logout-btn{display:block;width:100%;padding:14px;background:#fff;border:none;color:#e8382f;font-size:17px;border-radius:10px}" +
+        ".small-note{color:#999;font-size:12px;text-align:center;margin-top:14px}" +
+        ".spacer{height:1800px}.form-wrap{padding:10px 22px}.logo{width:96px;height:96px;border-radius:16px;background:#ffd400;margin:28px auto 12px}"
+
+    private fun uniPage(title: String, body: String): String =
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" +
+            "<title>$title</title><style>$css$uniCss</style></head><body>$body</body></html>"
+
+    private fun handleUniHome(session: IHTTPSession): Response {
+        val (s, isNew) = ensureSession(session)
+        if (s.loggedIn) return redirect("/mock/uni/me", s.id, isNew)
+        val issued = state.tryIssue(s)
+        val distBlock = if (issued) {
+            """
+            <div class="card">
+              <h2>已为您分配</h2>
+              <p>账号：<b>${s.account}</b></p>
+              <p>初始密码：<b>${s.initialPassword}</b></p>
+              <p class="small-note">请登录后及时修改密码并妥善保存。</p>
+            </div>
+            """.trimIndent()
+        } else {
+            """<div class="card"><p>暂无可领取账号，请稍后再试。</p></div>"""
+        }
+        val body = """
+            <div class="header"><span class="title">首页</span><a class="login-link" href="/mock/uni/login">登录</a></div>
+            $distBlock
+            <div class="card">
+              <h2>账号登录</h2>
+              <form id="uniForm" method="post" action="/mock/uni/login">
+                <input id="uniUsername" name="username" type="text" placeholder="请输入帐号 / 手机号" autocomplete="off">
+                <input id="uniPassword" name="password" type="password" placeholder="请输入密码">
+              </form>
+              <a class="link" href="/mock/uni/login">切换为手机登录</a>
+              <div style="height:900px"></div>
+              <uni-button id="uniLoginBtn" class="uni-button" onclick="document.getElementById('uniForm').submit()"><uni-text>登录</uni-text></uni-button>
+              <a class="plain-link" href="/mock/uni/login">没有帐号？注册帐号</a>
+            </div>
+            <div style="position:absolute;left:-9999px;top:0;width:320px">
+              <form method="post" action="/mock/uni/login">
+                <input name="username" type="text" placeholder="请输入帐号 / 手机号">
+                <input name="password" type="password" placeholder="请输入密码">
+                <button type="submit">登录</button>
+              </form>
+            </div>
+            <div class="note">sessionId: ${s.id}</div>
+        """.trimIndent()
+        return html(Response.Status.OK, uniPage("首页", body), s.id, isNew)
+    }
+
+    private fun uniLoginPage(s: MockState.Session, error: String?): String {
+        val errBlock = if (error != null) """<div class="error">$error</div>""" else ""
+        val body = """
+            <div class="header"><span class="back" onclick="history.back()">&lt;</span><span class="title">登录</span><span style="width:28px"></span></div>
+            <div class="logo"></div>
+            $errBlock
+            <div class="form-wrap">
+              <form id="uniLoginForm" method="post" action="/mock/uni/login">
+                <input id="loginUser" name="username" type="text" placeholder="请输入帐号 / 手机号" autocomplete="off">
+                <input id="loginPwd" name="password" type="password" placeholder="请输入密码">
+              </form>
+              <a class="link" href="/mock/uni/login">切换为手机登录</a>
+              <uni-button class="uni-button" onclick="document.getElementById('uniLoginForm').submit()"><uni-text>登录</uni-text></uni-button>
+              <a class="plain-link" href="/mock/uni/login">没有帐号？注册帐号</a>
+            </div>
+            <div class="note">sessionId: ${s.id}</div>
+        """.trimIndent()
+        return uniPage("登录", body)
+    }
+
+    private fun handleUniLoginPage(session: IHTTPSession, error: String? = null): Response {
+        val (s, isNew) = ensureSession(session)
+        if (s.loggedIn) return redirect("/mock/uni/me", s.id, isNew)
+        return html(Response.Status.OK, uniLoginPage(s, error), s.id, isNew)
+    }
+
+    private fun handleUniLogin(session: IHTTPSession): Response {
+        val (s, isNew) = ensureSession(session)
+        val u = param(session, "username")?.trim().orEmpty()
+        val p = param(session, "password").orEmpty()
+        if (u.isNotEmpty() && u == s.account && p.isNotEmpty() && p == s.password) {
+            s.loggedIn = true
+            return redirect("/mock/uni/me", s.id, isNew)
+        }
+        return html(Response.Status.OK, uniLoginPage(s, "账号或密码错误"), s.id, isNew)
+    }
+
+    private fun handleUniMe(session: IHTTPSession): Response {
+        val (s, isNew) = ensureSession(session)
+        val profile = if (s.loggedIn) {
+            """<div class="profile"><div class="big">${s.account}</div><div class="sub">密码：******</div></div>"""
+        } else {
+            """<div class="profile"><div class="big">请登录</div><div class="sub">密码：请登录</div></div>"""
+        }
+        val cells = """
+            <div class="list">
+              <div class="cell"><span>任务中心</span><span class="arrow">›</span></div>
+              <div class="cell"><span>绑定手机</span><span class="arrow">›</span></div>
+              <div class="cell"><span>在线客服（7x24小时为您服务）</span><span class="arrow">›</span></div>
+              <div class="cell"><span>常见问题</span><span class="arrow">›</span></div>
+              <a class="cell" href="/mock/uni/settings"><span>系统设置</span><span class="arrow">›</span></a>
+              <div class="cell"><span>加入代理</span><span class="arrow">›</span></div>
+            </div>
+        """.trimIndent()
+        val logoutBlock = if (s.loggedIn) {
+            """
+            <div class="spacer"></div>
+            <div class="logout-outline">
+              <form method="post" action="/mock/uni/logout" onsubmit="return confirm('确定退出当前账号吗？')">
+                <button type="submit" class="logout-btn">退出登录</button>
+              </form>
+            </div>
+            """.trimIndent()
+        } else ""
+        val tabbar = """<nav class="tabbar"><a href="/mock/uni">首页</a><a class="active" href="/mock/uni/me">我的</a></nav>"""
+        val body = "$profile$cells$logoutBlock$tabbar<div class=\"note\">sessionId: ${s.id}</div>"
+        return html(Response.Status.OK, uniPage("我的", body), s.id, isNew)
+    }
+
+    private fun uniSettingsBody(s: MockState.Session, extra: String = ""): String = """
+        <div class="header"><span class="back" onclick="history.back()">&lt;</span><span class="title">系统设置</span><span style="width:28px"></span></div>
+        $extra
+        <div class="list">
+          <a class="cell" href="/mock/uni/change"><span>密码修改</span><span class="arrow">›</span></a>
+          <div class="cell"><span>绑定手机</span><span class="arrow">›</span></div>
+          <a class="cell" href="/mock/uni/login"><span>更换帐号</span><span class="arrow">›</span></a>
+          <div class="cell"><span>找回帐号</span><span class="arrow">›</span></div>
+        </div>
+        <div class="note">sessionId: ${s.id}</div>
+    """.trimIndent()
+
+    private fun handleUniSettings(session: IHTTPSession): Response {
+        val (s, isNew) = ensureSession(session)
+        if (!s.loggedIn) return redirect("/mock/uni/me", s.id, isNew)
+        return html(Response.Status.OK, uniPage("系统设置", uniSettingsBody(s)), s.id, isNew)
+    }
+
+    private fun uniChangePage(s: MockState.Session, error: String?): String {
+        val errBlock = if (error != null) """<div class="error">$error</div>""" else ""
+        val body = """
+            <div class="header"><span class="back" onclick="history.back()">&lt;</span><span class="title">修改帐户密码</span><span style="width:28px"></span></div>
+            $errBlock
+            <div class="form-wrap">
+              <form method="post" action="/mock/uni/change">
+                <input name="account" type="text" value="${s.account}" readonly placeholder="账号">
+                <input name="newpwd" type="password" placeholder="请输入新密码">
+                <input name="confirmpwd" type="password" placeholder="请确认新密码">
+                <div class="small-note" style="text-align:left">首次修改将使用本机保存的原密码</div>
+                <button type="submit" class="uni-button">确认修改</button>
+              </form>
+            </div>
+            <div class="note">sessionId: ${s.id}</div>
+        """.trimIndent()
+        return uniPage("修改帐户密码", body)
+    }
+
+    private fun handleUniChangePage(session: IHTTPSession): Response {
+        val (s, isNew) = ensureSession(session)
+        if (!s.loggedIn) return redirect("/mock/uni/me", s.id, isNew)
+        return html(Response.Status.OK, uniChangePage(s, null), s.id, isNew)
+    }
+
+    private fun handleUniChange(session: IHTTPSession): Response {
+        val (s, isNew) = ensureSession(session)
+        if (!s.loggedIn) return redirect("/mock/uni/me", s.id, isNew)
+        val new = param(session, "newpwd").orEmpty()
+        val confirm = param(session, "confirmpwd").orEmpty()
+        val error = when {
+            new.isEmpty() -> "新密码不能为空"
+            new != confirm -> "两次输入的新密码不一致"
+            else -> null
+        }
+        if (error != null) return html(Response.Status.OK, uniChangePage(s, error), s.id, isNew)
+        s.password = new
+        return html(Response.Status.OK, uniPage("系统设置", uniSettingsBody(s, """<div class="card"><p>修改成功</p></div>""")), s.id, isNew)
+    }
+
+    private fun handleUniLogout(session: IHTTPSession): Response {
+        val (s, isNew) = ensureSession(session)
+        state.rotateOnLogout(s)
+        return redirect("/mock/uni/me", s.id, isNew)
+    }
+
     // ---------------- 控制接口 ----------------
 
     private fun handleControl(session: IHTTPSession): Response {
@@ -243,6 +461,7 @@ class MockSite(private val state: MockState) {
         param(session, "updateForce")?.let { state.updateForce = it == "1" || it == "true" }
         param(session, "updateNotes")?.let { state.updateNotes = it }
         param(session, "updateApk")?.let { state.updateApkPath = it.ifBlank { null } }
+        param(session, "variant")?.let { state.variant = if (it == "uni") "uni" else "standard" }
         return json(Response.Status.OK, state.summaryJson())
     }
 
