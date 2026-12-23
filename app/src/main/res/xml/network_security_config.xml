@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 目标站点 / Mock / 局域网接口可能使用明文 HTTP，按计划书 9.2 允许明文；设置页对 http:// 地址给出风险提示 -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

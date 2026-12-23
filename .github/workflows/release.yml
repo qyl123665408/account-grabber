@@ -1,0 +1,155 @@
+name: Release APK & Update Manifest
+
+# 发版流程（计划书 16.3）：
+#   git tag v1.0.1 && git push origin v1.0.1
+# 本工作流会自动：构建正式签名 APK → 写入 apk/account-grabber-<version>.apk →
+# 生成 update.json（自有 CDN 第一顺位 + jsDelivr 三节点 + raw tag 兜底）→ 提交到 main →
+# 将 tag v<version> 指向该提交并强制推送 → 创建 GitHub Release 附 APK →
+# （可选）若配置了 S3 兼容对象存储密钥，同步 update.json 与 APK 到自有 CDN 源站。
+# GitHub 只作为构建与发布源头；客户端只访问静态 update.json 与 APK 地址，不经 GitHub API。
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要构建的 tag（如 v1.0.1，须与 app/build.gradle.kts versionName 一致）'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Resolve version from tag
+        id: ver
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          CODE=$(grep -E '^\s*versionCode\s*=' app/build.gradle.kts | head -1 | sed -E 's/[^0-9]//g')
+          NAME=$(grep -E '^\s*versionName\s*=' app/build.gradle.kts | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          if [ "$NAME" != "$VERSION" ]; then
+            echo "::error::tag $TAG 与 app/build.gradle.kts 的 versionName=$NAME 不一致，请先修改 versionCode/versionName 再打 tag"
+            exit 1
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Decode release keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.KEYSTORE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEYSTORE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEYSTORE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::缺少仓库 Secret KEYSTORE_BASE64（keystore/*.jks 的 base64）"
+            exit 1
+          fi
+          mkdir -p keystore
+          echo "$KEYSTORE_BASE64" | base64 -d > keystore/release.jks
+          cat > keystore.properties <<EOF
+          storeFile=keystore/release.jks
+          storePassword=$STORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
+          EOF
+
+      - name: Build release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease --no-daemon --console=plain
+
+      - name: Write apk/, update.json and sync to main
+        id: publish
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          VERSION_CODE: ${{ steps.ver.outputs.code }}
+          CDN_BASE_URL: ${{ vars.CDN_BASE_URL }}
+        run: |
+          set -e
+          mkdir -p apk
+          SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          FILE="account-grabber-${VERSION}.apk"
+          cp "$SRC" "apk/$FILE"
+          SIZE=$(stat -c%s "apk/$FILE")
+          SHA=$(sha256sum "apk/$FILE" | awk '{print $1}')
+          python3 - "$FILE" "$SIZE" "$SHA" <<'PY'
+          import json, os, sys, datetime
+          file_name, size, sha = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+          version, code = os.environ["VERSION"], int(os.environ["VERSION_CODE"])
+          cdn = os.environ.get("CDN_BASE_URL", "").strip().rstrip("/")
+          urls = []
+          if cdn:
+              urls.append(f"{cdn}/apk/{file_name}")
+          if size <= 20 * 1024 * 1024:
+              for node in ("gcore", "fastly", "cdn"):
+                  urls.append(f"https://{node}.jsdelivr.net/gh/qyl123665408/account-grabber@v{version}/apk/{file_name}")
+          urls.append(f"https://raw.githubusercontent.com/qyl123665408/account-grabber/v{version}/apk/{file_name}")
+          manifest = {
+              "versionCode": code,
+              "versionName": version,
+              "apkUrls": urls,
+              "apkSha256": sha,
+              "apkSize": size,
+              "notes": os.environ.get("RELEASE_NOTES", f"v{version} 正式版"),
+              "publishedAt": datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "force": False,
+          }
+          with open("update.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add apk update.json
+          git commit -m "release: v${VERSION}（versionCode ${VERSION_CODE}）"
+          git push origin HEAD:main
+          git tag -f "v${VERSION}"
+          git push -f origin "refs/tags/v${VERSION}"
+          echo "file=$FILE" >> "$GITHUB_OUTPUT"
+          echo "size=$SIZE" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: AccountGrabber ${{ steps.ver.outputs.tag }}
+          body: 见仓库根目录 update.json（客户端通过静态清单检查更新）
+          files: |
+            apk/${{ steps.publish.outputs.file }}
+            update.json
+
+      # 可选：自有 CDN / 对象存储（OSS/COS/R2 的 S3 兼容端点）同步；未配置密钥时自动跳过
+      - name: Sync to CDN origin (optional)
+        if: ${{ vars.CDN_S3_BUCKET != '' }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.CDN_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CDN_S3_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ vars.CDN_S3_REGION }}
+          BUCKET: ${{ vars.CDN_S3_BUCKET }}
+          ENDPOINT: ${{ vars.CDN_S3_ENDPOINT }}
+        run: |
+          pip install --quiet awscli
+          aws --endpoint-url "$ENDPOINT" s3 cp update.json "s3://$BUCKET/update.json" --content-type application/json --acl public-read
+          aws --endpoint-url "$ENDPOINT" s3 cp "apk/${{ steps.publish.outputs.file }}" "s3://$BUCKET/apk/${{ steps.publish.outputs.file }}" --content-type application/vnd.android.package-archive --acl public-read

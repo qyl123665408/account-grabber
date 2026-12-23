@@ -1,0 +1,101 @@
+package com.qyl.accountgrabber.scheduler
+
+import com.qyl.accountgrabber.model.FailureType
+import com.qyl.accountgrabber.model.LoadResult
+import com.qyl.accountgrabber.model.PageGateway
+import com.qyl.accountgrabber.model.PageSnapshot
+import com.qyl.accountgrabber.model.TapResult
+import com.qyl.accountgrabber.model.WaitResult
+import com.qyl.accountgrabber.model.WorkerCapabilities
+import com.qyl.accountgrabber.worker.LoadPayload
+import com.qyl.accountgrabber.worker.TapNodePayload
+import com.qyl.accountgrabber.worker.TypeIntoPayload
+import com.qyl.accountgrabber.worker.WaitForTextPayload
+import com.qyl.accountgrabber.worker.WorkerProtocol
+import com.qyl.accountgrabber.worker.WorkerRequest
+import com.qyl.accountgrabber.worker.WorkerResponse
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+/**
+ * 主进程侧 PageGateway 实现：把每次页面操作翻译成 Worker IPC 指令（固定绑定到一个槽位）。
+ * 业务失败（如 STALE_NODE）以结果对象返回；Worker 崩溃/超时抛 WorkerCallException。
+ */
+class RemotePageGateway(
+    val slot: Int,
+    private val connection: WorkerConnection,
+) : PageGateway {
+
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    private suspend fun call(type: String, payload: String, timeoutMs: Long): WorkerResponse {
+        val resp = connection.call(type, slot, payload, timeoutMs)
+        if (!resp.ok) {
+            throw WorkerCallException(
+                WorkerCallException.Kind.WORKER_ERROR,
+                "Worker 指令失败（$type）：${resp.error ?: "unknown"}",
+                FailureType.UNKNOWN,
+            )
+        }
+        return resp
+    }
+
+    /** 业务失败（ok=false 应答）不抛异常的场景使用 */
+    private suspend fun callSoft(type: String, payload: String, timeoutMs: Long): WorkerResponse? = try {
+        call(type, payload, timeoutMs)
+    } catch (e: WorkerCallException) {
+        if (e.kind == WorkerCallException.Kind.WORKER_ERROR) null else throw e
+    }
+
+    override suspend fun ping(): WorkerCapabilities {
+        val resp = call(WorkerProtocol.T_PING, "{}", 6000)
+        return json.decodeFromString(WorkerCapabilities.serializer(), resp.data ?: "{}")
+    }
+
+    override suspend fun load(url: String, timeoutMs: Long): LoadResult {
+        val resp = call(WorkerProtocol.T_LOAD, json.encodeToString(LoadPayload(url, timeoutMs)), timeoutMs + 8000)
+        return json.decodeFromString(LoadResult.serializer(), resp.data ?: "{}")
+    }
+
+    override suspend fun snapshot(): PageSnapshot {
+        val resp = call(WorkerProtocol.T_SNAPSHOT, "{}", 15000)
+        return json.decodeFromString(PageSnapshot.serializer(), resp.data ?: "{}")
+    }
+
+    override suspend fun waitForText(keywords: List<String>, timeoutMs: Long): WaitResult {
+        val resp = call(WorkerProtocol.T_WAIT_FOR_TEXT, json.encodeToString(WaitForTextPayload(keywords, timeoutMs)), timeoutMs + 6000)
+        return json.decodeFromString(WaitResult.serializer(), resp.data ?: "{}")
+    }
+
+    override suspend fun tapNode(nodeId: Int, fallbackClick: Boolean): TapResult {
+        val resp = callSoft(WorkerProtocol.T_TAP_NODE, json.encodeToString(TapNodePayload(nodeId, fallbackClick)), 8000)
+            ?: return TapResult(false, error = "WORKER_ERROR")
+        return try {
+            json.decodeFromString(TapResult.serializer(), resp.data ?: "{}")
+        } catch (_: Throwable) {
+            TapResult(false, error = "BAD_RESPONSE")
+        }
+    }
+
+    override suspend fun typeInto(nodeId: Int, value: String): Boolean {
+        val resp = callSoft(WorkerProtocol.T_TYPE_INTO, json.encodeToString(TypeIntoPayload(nodeId, value)), 8000) ?: return false
+        return resp.data == "true"
+    }
+
+    override suspend fun screenshot(): String? {
+        val resp = callSoft(WorkerProtocol.T_SCREENSHOT, "{}", 12000) ?: return null
+        return resp.file
+    }
+
+    override suspend fun clearSession(): Boolean = try {
+        call(WorkerProtocol.T_CLEAR_SESSION, "{}", 12000)
+        true
+    } catch (_: Throwable) {
+        false
+    }
+
+    companion object {
+        /** 构造 WorkerRequest 的辅助（供调试/测试） */
+        fun request(id: String, slot: Int, type: String, payload: String = "{}") = WorkerRequest(id, slot, type, payload)
+    }
+}

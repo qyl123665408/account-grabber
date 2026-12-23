@@ -1,0 +1,66 @@
+package com.qyl.accountgrabber.worker
+
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+/** 指令分发（仅在 Worker 进程主线程/主线程协程中执行，WebView 只在主线程创建与操作）。 */
+class WebHost(private val registry: WebSessionRegistry) {
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    suspend fun handle(req: WorkerRequest): WorkerResponse = try {
+        when (req.type) {
+            WorkerProtocol.T_PING -> ok(req, data = json.encodeToString(registry.capabilities()))
+            WorkerProtocol.T_SET_BACKEND -> {
+                val p = json.decodeFromString(BackendPayload.serializer(), req.payload)
+                val effective = registry.setBackend(p.backend)
+                ok(req, data = json.encodeToString(effective))
+            }
+            WorkerProtocol.T_LOAD -> {
+                val p = json.decodeFromString(LoadPayload.serializer(), req.payload)
+                val res = registry.page(req.slot).load(p.url, p.timeoutMs)
+                ok(req, data = json.encodeToString(res))
+            }
+            WorkerProtocol.T_SNAPSHOT -> {
+                val res = registry.page(req.slot).snapshot()
+                ok(req, data = json.encodeToString(res))
+            }
+            WorkerProtocol.T_WAIT_FOR_TEXT -> {
+                val p = json.decodeFromString(WaitForTextPayload.serializer(), req.payload)
+                val res = registry.page(req.slot).waitForText(p.keywords, p.timeoutMs)
+                ok(req, data = json.encodeToString(res))
+            }
+            WorkerProtocol.T_TAP_NODE -> {
+                val p = json.decodeFromString(TapNodePayload.serializer(), req.payload)
+                val res = registry.page(req.slot).tapNode(p.nodeId, p.fallbackClick)
+                ok(req, data = json.encodeToString(res))
+            }
+            WorkerProtocol.T_TYPE_INTO -> {
+                val p = json.decodeFromString(TypeIntoPayload.serializer(), req.payload)
+                val okTyped = registry.page(req.slot).typeInto(p.nodeId, p.value)
+                ok(req, data = json.encodeToString(okTyped))
+            }
+            WorkerProtocol.T_SCREENSHOT -> {
+                val path = registry.page(req.slot).screenshot()
+                if (path != null) WorkerResponse(req.id, true, file = path) else WorkerResponse(req.id, false, error = "SCREENSHOT_EMPTY")
+            }
+            WorkerProtocol.T_CLEAR_SESSION -> {
+                registry.clearSession(req.slot)
+                ok(req)
+            }
+            WorkerProtocol.T_SHUTDOWN -> {
+                registry.clearAllPages()
+                ok(req)
+            }
+            else -> WorkerResponse(req.id, false, error = "UNKNOWN_TYPE:${req.type}")
+        }
+    } catch (t: Throwable) {
+        WorkerResponse(req.id, false, error = "${t.javaClass.simpleName}:${t.message ?: ""}".take(300))
+    }
+
+    private fun ok(req: WorkerRequest, data: String? = null, file: String? = null) =
+        WorkerResponse(req.id, true, file = file, data = data)
+
+    fun shutdown() {
+        registry.destroyAll()
+    }
+}

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <!-- 唯一的 Web Worker 进程：所有 WebView 只在这里创建，主进程永不创建 WebView -->
+        <service
+            android:name="com.qyl.accountgrabber.worker.WebHostService"
+            android:exported="false"
+            android:process=":web" />
+    </application>
+</manifest>

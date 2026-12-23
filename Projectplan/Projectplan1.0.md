@@ -1,4 +1,4 @@
-# 项目计划书 V1.1（确认优化稿）
+# 项目计划书 V1.2（确认优化稿）
 
 **项目：网站账号自动领取与分组管理 App（Android）**
 
@@ -14,6 +14,7 @@
 | V1.0 优化稿 | 2026-12-23 | 确认全部默认值；所有 WebView 统一放入 Worker 槽位进程（串行=1 槽位，并行=N 槽位，主进程不再创建 WebView）；新增 Worker IPC 协议、WebView 关键设置、识别快照与匹配算法、明文网络策略、测试矩阵与常用命令；补充并发变更、会话清理、日志脱敏、首组自动创建、HTTP continue 语义；里程碑编号改为 P0–P7，避免与需求模块号 M1–M9 混淆 |
 | V1.0.1 | 2026-12-23 | 依据 AndroidX WebKit 官方 multi-profile API 更新隔离方案：改为**单个 Web Worker 进程 + 每槽位独立 Profile**（`WebViewCompat.setProfile`），旧 WebView 不支持 `MULTI_PROFILE` 时降级串行；同步调整 Worker IPC、会话清理、配置、风险、测试与里程碑；新增第 15 节"GitHub 开源参考与复用建议" |
 | V1.1 | 2026-12-23 | 新增需求 M10 与第 16 节**GitHub 仓库托管与检查更新**：代码与发布物存放于公开仓库 `qyl123665408/account-grabber`；应用内读静态清单 `update.json` 检查新版本、下载并四项校验后安装；同步更新结论速览、模块、目录、配置、权限、界面、风险、自测、里程碑与已确认决策 |
+| V1.2 | 2026-12-23 | 明确**更新不用梯子**原则并重写第 16 节：GitHub 只做代码托管与发布源头，用户侧下载走国内可达的静态源（自有 CDN/对象存储 → jsDelivr → 可配置加速代理/raw 兜底）；清单与 APK 统一指向版本化 tag（不再 `@latest` 清单 + `@main` APK 混用）；明确 jsDelivr 单文件约 20MB 上限与超限后的 APK 迁移方案（CDN / Release 资产 + 代理）；新增 GitHub Actions 自动发版/同步 CDN 的中期方案；新增 `updateCdnBaseUrl` 配置 |
 
 ---
 
@@ -35,7 +36,7 @@
 | 分组/密码 | 新建组时快照当前 N 与默认小组密码；改设置只影响以后新建组。 |
 | 槽位会话 | 运行期间保留槽位 Cookie（任务结束只退出登录）；停止服务/切换模式/关闭无痕时清空。 |
 | 代码托管（V1.1） | GitHub 公开仓库 `qyl123665408/account-grabber`（`main` 分支）：计划书、源码、`apk/` 发布包与 `update.json` 同库存放；签名密钥与口令只存本地、不入库。 |
-| 检查更新（V1.1，M10） | App 内读 GitHub 上的静态清单 `update.json`（jsDelivr `@latest` 3 条线路 + `raw.githubusercontent.com` 兜底，4 条并发取 `versionCode` 最高的一份）；有新版本提示 → DownloadManager 下载 → SHA-256、包名、版本号、签名证书四项校验 → 调系统安装器覆盖安装；不调用 GitHub API，避开匿名 60 次/时限流。 |
+| 检查更新（V1.1，M10；V1.2 补充无梯子原则） | **GitHub 只做代码托管与发布源头，App 不访问 GitHub API、不要求梯子**：读静态清单 `update.json`（自有 CDN 优先 → jsDelivr 3 条线路 → raw 兜底，并发取 `versionCode` 最高的一份）；有新版本提示 → DownloadManager 按 `apkUrls` 顺序换线下载 → SHA-256、包名、版本号、签名证书四项校验 → 调系统安装器覆盖安装；清单与 APK 统一使用版本化 tag，避开 `@main` 缓存与 jsDelivr 约 20MB 单文件上限。 |
 
 ---
 
@@ -193,7 +194,7 @@
 - **导出**：Android 10+ 写 MediaStore Downloads，Android 8/9 用 SAF；分享用 FileProvider；全程不需要存储权限。
 - **网络与明文**：目标站点与 Mock 若为 HTTP，Android 9+ 默认禁止明文，需在 Manifest 允许（见 9.2）；设置页对 `http://` 地址给出安全提示。
 - **UI**：Compose + `WindowSizeClass`；不做 WebView 实时预览（后台/离屏 WebView 下不可靠），改为在日志中查看失败截图。
-- **检查更新（V1.1）**：静态清单 `update.json` 放仓库根目录（不调用 GitHub API）；DownloadManager 下载 + 安装前四项校验（SHA-256、包名、版本号、签名证书）；清单线路 4 条并发取最高版本，详见第 16 节。
+- **检查更新（V1.1，V1.2 修订）**：**更新不用梯子**——只用国内可直连的静态文件（自有 CDN/对象存储优先，jsDelivr 三节点次之，raw/代理兜底），不调用 GitHub API；DownloadManager 按 `apkUrls` 顺序换线下载 + 安装前四项校验（SHA-256、包名、版本号、签名证书）；清单与 APK 统一版本化 tag，详见第 16 节。
 
 ### 1.5 关键实现约束
 
@@ -542,7 +543,7 @@ if availableToStart <= 0 → 该任务本轮不启动，等待占用释放
 
 **configs**（单行，id=1；默认值见第 8 节）
 
-字段：`base_url, interval_init_sec, interval_step_sec, interval_min_sec, group_size, concurrency, incognito, retry_count, http_port, http_bind_lan, api_token_cipher, ocr_mode, page_load_timeout_ms, wait_after_load_ms, step_timeout_ms, settle_quiet_ms, keep_awake, auto_resume_on_launch, backoff_on_flow_failure, first_run_immediately, keep_init_password, clear_slot_on_task_end, evidence_retention_days, default_group_password_cipher, rules_file, mock_enabled, isolation_backend, update_check_enabled, update_check_interval_hours, update_last_check_at, update_skipped_version_code, update_manifest_url`（最后 5 个为 V1.1 检查更新新增，见 16.6）。
+字段：`base_url, interval_init_sec, interval_step_sec, interval_min_sec, group_size, concurrency, incognito, retry_count, http_port, http_bind_lan, api_token_cipher, ocr_mode, page_load_timeout_ms, wait_after_load_ms, step_timeout_ms, settle_quiet_ms, keep_awake, auto_resume_on_launch, backoff_on_flow_failure, first_run_immediately, keep_init_password, clear_slot_on_task_end, evidence_retention_days, default_group_password_cipher, rules_file, mock_enabled, isolation_backend, update_check_enabled, update_check_interval_hours, update_last_check_at, update_skipped_version_code, update_cdn_base_url, update_manifest_url`（最后 6 个为 V1.1/V1.2 检查更新新增，见 16.7）。
 
 **logs**
 
@@ -763,6 +764,7 @@ files/rules.json
   "isolationBackend": "auto",
   "updateCheckEnabled": true,
   "updateCheckIntervalHours": 24,
+  "updateCdnBaseUrl": "",
   "updateManifestUrl": ""
 }
 ```
@@ -776,7 +778,7 @@ files/rules.json
 - `baseUrl` 必须 http/https 且非空才能开始；
 - `defaultGroupPassword` 非空才能新建分组；
 - `isolationBackend` 取值 `auto|profile|serial`；`profile` 但 WebView 不支持时回退 `serial` 并记录告警（供测试/诊断）；
-- `updateCheckIntervalHours` 1–168；`updateManifestUrl` 仅 debug 构建生效（http/https，留空走官方 4 条线路），release 忽略并固定官方地址（V1.1）；
+- `updateCheckIntervalHours` 1–168；`updateCdnBaseUrl` 为自有 CDN/对象存储基址（http/https，留空 = 第一顺位未启用；非空时清单地址为 `<基址>/update.json`，APK 地址由清单给出）（V1.2）；`updateManifestUrl` 仅 debug 构建生效（http/https，留空走官方线路），release 忽略（V1.1）；
 - 修改规则的立即生效点为下一次识别调用。
 
 ---
@@ -887,7 +889,7 @@ Manifest 要点：`<application allowBackup="false" usesCleartextTraffic=...>`�
 - 状态机：每步失败重试次数、失败类型映射、成功落库事务、失败不留成功记录、证据关联 attempt_id。
 - 加密：字段加解密往返；日志脱敏断言不含明文密码。
 - 隔离后端选择：强制 `serial`/`profile` 配置时的并发钳制与回退告警（平台 API 行为放入设备测试）。
-- 检查更新（V1.1，`core-update/src/test`）：版本比较（`versionCode` 优先：大于/等于/小于）；清单解析（必填缺失、`apkSha256` 非 64 位 hex、非 https 线路、超 256 KB 均拒绝，未知字段忽略）；4 线路竞速取最高（模拟各线超时/失败/旧版本）；自动检查 24h 节流与 `update_last_check_at` 更新；SHA-256 比对判定。
+- 检查更新（V1.1/V1.2，`core-update/src/test`）：版本比较（`versionCode` 优先：大于/等于/小于）；清单解析（必填缺失、`apkSha256` 非 64 位 hex、非 https 线路、超 256 KB 均拒绝，未知字段忽略，`apkUrls` 保序）；清单线路构造（debug 覆盖 > 自有 CDN `updateCdnBaseUrl` > jsDelivr 三节点 > raw main；CDN 为空时跳过）；4 线路竞速取最高（模拟各线超时/失败/旧版本）；自动检查 24h 节流与 `update_last_check_at` 更新；SHA-256 比对判定。
 
 ### 12.3 设备验收矩阵（对应需求第十节）
 
@@ -906,7 +908,7 @@ Manifest 要点：`<application allowBackup="false" usesCleartextTraffic=...>`�
 | 附加 D | 规则编辑 | 编辑错误 JSON/正则被拦截；导入/导出/恢复默认可用；改后无需重启生效 |
 | 附加 E | 能力探测与设置展示 | 设置页正确显示 WebView 包名/版本、`MULTI_PROFILE` 支持情况与当前隔离后端；测试开关切换后界面状态一致 |
 | 附加 F（V1.1） | 检查更新全流程（Mock 清单） | debug 构建把 `updateManifestUrl` 指向 `http://127.0.0.1:8080/mock/update.json`：发现新版本 → 弹更新说明 → 下载 → 四项校验通过 → 系统安装器覆盖安装成功且数据保留；清单 `versionCode` 等于本机 → 手动检查提示"已是最新"；断网 → 手动检查提示原因、自动检查静默；篡改 APK 或换签名包 → 校验失败并删除更新包 |
-| 附加 G（V1.1） | 运行中提示与官方线路 | 领取运行中发现新版本只显示横幅不打断，确认更新后先停止服务再下载安装；`updateManifestUrl` 留空时 4 条官方线路（jsDelivr `@latest` ×3 + raw main，首发后可用）能取到清单 |
+| 附加 G（V1.1/V1.2） | 运行中提示与无梯子线路 | 领取运行中发现新版本只显示横幅不打断，确认更新后先停止服务再下载安装；**关闭代理/无梯子网络**下，jsDelivr `@latest` 与 raw main 线路能取到清单并完成下载升级（首发后可用）；设置页填写自有 CDN 基址后，CDN 清单排第一顺位 |
 
 ### 12.4 常用命令
 
@@ -944,8 +946,8 @@ adb logcat -s AccountGrabber:V
 | P3 流程/调度 | 状态机、重试、退避、分组名额、首组自动创建、暂停/继续/立即执行、恢复 | 单测 + Mock 串行端到端、退避/停滞验收 |
 | P4 并行 | 多 Profile 并发、槽位管理、并发变更、隔离验证、渲染进程/Worker 崩溃恢复、旧 WebView 降级串行 | 并行 3 槽位互不串号；降级逻辑 |
 | P5 界面/服务 | Compose 全部页面、前台服务、通知、电池引导、自适应、Mock 测试面板 | 手机/平板 UI、后台运行、通知操作 |
-| P6 接口/导出/更新 | HTTP 路由、鉴权、Mock 站点、导出/分享；检查更新 `:core-update`（清单拉取/比较/节流、DownloadManager 下载、四项校验、安装引导、Mock 更新清单）（V1.1） | curl 用例、导出核对；Mock 更新全流程验收（12.3 附加 F） |
-| P7 收尾 | 真机验证、风险项验证（无头 WebView）、日志导出、API 文档、构建/安装/自测说明；首个 GitHub Release（APK + `update.json` + `SHA256SUMS.txt`）并用旧版实测应用内覆盖升级（V1.1） | 需求第十节验收清单逐项通过；旧版能从 GitHub 线路发现并升级到新版 |
+| P6 接口/导出/更新 | HTTP 路由、鉴权、Mock 站点、导出/分享；检查更新 `:core-update`（清单线路：debug 覆盖/自有 CDN/jsDelivr/raw 并发取最高、版本比较与节流、DownloadManager 按 `apkUrls` 顺序换线下载、四项校验、安装引导、Mock 更新清单）（V1.1/V1.2） | curl 用例、导出核对；Mock 更新全流程验收（12.3 附加 F） |
+| P7 收尾 | 真机验证、风险项验证（无头 WebView）、日志导出、API 文档、构建/安装/自测说明；首个 GitHub Release（APK + `update.json` + `SHA256SUMS.txt`，版本化 tag）+ 可选 GitHub Actions `release.yml` 自动发版/同步 CDN，并用旧版在无梯子网络实测应用内覆盖升级（V1.1/V1.2） | 需求第十节验收清单逐项通过；旧版能从 jsDelivr/raw 等国内可达线路发现并升级到新版 |
 
 每阶段提交完整文件与运行说明；最终附 Gradle 依赖、构建命令、真机/模拟器安装步骤、HTTP 接口文档、自测步骤与发版步骤（16.2）。
 
@@ -965,7 +967,7 @@ adb logcat -s AccountGrabber:V
 | 8 | 机型/并发 | 默认并发 3，上限 6；手机建议 ≤3、平板 ≤4 | 界面与文档提示；可随时配置 |
 | 9 | 开源复用 | 直接依赖 AndroidX WebKit、ML Kit、NanoHTTPD 等官方/明确许可证库；其余相似项目仅作参考，不复制无许可证项目代码 | 见第 15 节；引入依赖前核对许可证与版本 |
 | 10 | 代码托管（V1.1） | GitHub 公开仓库 `qyl123665408/account-grabber`，默认分支 `main`；计划书、源码、`apk/` 与 `update.json` 同库存放；签名密钥与口令只存本地、不入库 | README/LICENSE/.gitignore + 初始推送；发版流程与目录约定见 16.1/16.2 |
-| 11 | 检查更新（V1.1，M10） | 应用内检查更新：读静态清单 `update.json`（jsDelivr `@latest` ×3 + raw main 兜底，并发取 `versionCode` 最高），DownloadManager 下载，SHA-256 + 包名 + 版本号 + 签名证书四项校验通过才调起系统安装器；运行中只提示不打断 | 见第 16 节；默认每 24 小时自动检查一次，设置页可手动检查 |
+| 11 | 检查更新（V1.1，M10；V1.2 修订） | **更新不用梯子**：GitHub 只做代码托管与发布源头；App 读静态清单 `update.json`（自有 CDN 优先 → jsDelivr `@latest`/版本化 tag ×3 → raw 兜底，并发取 `versionCode` 最高），DownloadManager 按 `apkUrls` 顺序换线下载，SHA-256 + 包名 + 版本号 + 签名证书四项校验通过才调起系统安装器；运行中只提示不打断 | 见第 16 节；默认每 24 小时自动检查一次，设置页可手动检查；清单与 APK 统一版本化 tag |
 
 > 说明：V1.0.1 依据 AndroidX WebKit 官方 multi-profile 能力，将默认隔离实现由"多进程 + 数据目录后缀"优化为"单 Worker 进程 + 每槽位 Profile"；原多进程方案保留为可选后续兜底（API 28+，旧 WebView 也需要并行时）。其余已确认项不变。
 
@@ -1019,19 +1021,23 @@ adb logcat -s AccountGrabber:V
 
 ---
 
-## 16. GitHub 仓库托管与检查更新（M10，V1.1 新增）
+## 16. GitHub 仓库托管与检查更新（M10，V1.1 新增，V1.2 修订）
+
+> **无梯子原则（V1.2）**：GitHub 只是**代码托管与发布源头**，不是用户实际下载更新的来源。App 检查更新与下载只会请求国内可直连的**静态文件**（自有 CDN/对象存储 → jsDelivr → 可配置加速代理/raw 兜底），任一条线路可达即可完成更新；**全程不调用 GitHub API、不内置梯子、不要求用户能访问 github.com**。镜像只是传输通道，真正的安全边界是安装前的四项校验（尤其 APK 签名证书）。
 
 ### 16.1 仓库与目录约定
 
-- **仓库**：`https://github.com/qyl123665408/account-grabber`（公开，默认分支 `main`），与现有公开项目（`mancang`、`web-image-grab`）沿用同一套发版方式。
+- **仓库**：`https://github.com/qyl123665408/account-grabber`（公开，默认分支 `main`），与现有公开项目（`mancang`、`web-image-grab`）同一账号。
+- **定位**：GitHub 仓库 = 源码、计划书、发布记录与版本标签的来源；用户侧更新流量主要走 16.2 的国内可达线路。
 - **存放内容**：
 
 | 路径 | 内容 | 说明 |
 |---|---|---|
 | `Projectplan/` | `InitialProjectProposal.md`、`Projectplan1.0.md`（本计划书） | 需求与方案基线，版本变更记入修订记录 |
 | 工程源码（第 3 节） | Gradle 多模块工程 | P0 起随阶段提交 |
-| `apk/AccountGrabber-v<versionName>.apk` | 发布用签名 APK | 历史版本保留，供 Release 附件与 jsDelivr 线路下载 |
-| `update.json` | 更新清单（根目录） | 发版时更新（16.3）；**未发布首个版本前不提交**，避免 App 查到不存在的包 |
+| `.github/workflows/release.yml` | GitHub Actions 发版工作流（V1.2，可选启用） | tag 推送时自动构建、生成 `update.json`、建 Release、可选同步 CDN（见 16.2） |
+| `apk/AccountGrabber-v<versionName>.apk` | 发布用签名 APK | 历史版本保留；APK ≤ 20 MB 时可作 jsDelivr 线路来源，超过 20 MB 时仅作仓库记录，分发改走 CDN / Release 资产（16.2） |
+| `update.json` | 更新清单（根目录） | 发版时更新（16.4）；**未发布首个版本前不提交**，避免 App 查到不存在的包 |
 | `SHA256SUMS.txt` | 发布包 SHA-256 | 与 APK 同批更新 |
 | `README.md` | 项目说明、当前版本号、下载与文档入口 | 每次发版同步 |
 | `LICENSE` | MIT | 与 `web-image-grab` 一致 |
@@ -1040,27 +1046,40 @@ adb logcat -s AccountGrabber:V
 - **签名密钥**：放仓库外本地目录（如 `E:\develop\ai项目\账号批量注册以及保存账密\keystore\`）；首个 Release 起签名永久固定——应用内覆盖升级依赖"新包签名证书 == 已安装应用签名"。
 - **分支**：`main` 始终保持可构建；阶段性开发可用 `feat/p0`… 分支后合并。
 
-### 16.2 发版流程（每次发版按序执行）
+### 16.2 更新分发渠道（按可靠性排序，V1.2）
+
+| 顺位 | 渠道 | 地址形态 | 角色 | 注意 |
+|---|---|---|---|---|
+| 1 | **自有 CDN / 对象存储**（阿里 OSS、腾讯 COS、七牛、Cloudflare R2 + 自定义域名） | 清单 `<cdnBase>/update.json`；APK `<cdnBase>/releases/v<版本>/AccountGrabber-v<版本>.apk` | **主更新源**：`updateCdnBaseUrl` 配置后自动排第一顺位；未配置则跳过 | 最稳、商业软件主流做法；大陆 CDN 需备案、有流量成本 |
+| 2 | **jsDelivr 镜像**（gcore / fastly / cdn 三节点） | `https://<节点>.jsdelivr.net/gh/qyl123665408/account-grabber@v<版本>/apk/AccountGrabber-v<版本>.apk`（清单用 `@latest/update.json`） | 未配置 CDN 时的第一顺位；长期作备用 | **单文件约 20 MB 上限**；只能取仓库文件、取不到 Release 资产；`@main` 缓存滞后，APK 必须用版本化 tag |
+| 3 | **GitHub 加速代理**（可配置列表） | `https://<代理前缀>/https://github.com/qyl123665408/account-grabber/releases/download/v<版本>/AccountGrabber-v<版本>.apk` | 下载备用（用于 Release 资产） | 公共代理随时挂、速度不稳，**不硬编码单个代理**，写在 `apkUrls` 或配置数组里按序换线 |
+| 4 | **raw.githubusercontent.com / GitHub Release** | `https://raw.githubusercontent.com/qyl123665408/account-grabber/v<版本>/apk/...` | 最终兜底 / 发布记录 | 国内可能不可达，仅保底；`update.json` 的 `@latest` 解析依赖 tag/release 存在 |
+
+- **版本化不可变 URL（V1.2 修订）**：清单里的 APK 地址一律指向**具体版本 tag**（`@v1.0.1` 或 raw 的 `/v1.0.1/`），不再出现"清单用 `@main`、APK 用 `@main`"或 `@latest` 与 `@main` 混用；`@latest` 只用于清单本身解析"最新 tag"。每次发版必须真的创建 tag + Release，并把 `update.json` 提交进该 tag，否则客户端会拿到旧清单。
+- **APK 体积红线**：jsDelivr 单文件约 20 MB。APK ≤ 20 MB → 可放仓库 `apk/` 走 jsDelivr；预计引入 bundled ML Kit 中文离线模型后 APK 会超过 20 MB，届时：APK 主源改为 ① 自有 CDN ② GitHub Release 资产 + 可配置代理 ③ raw Release 资产，`update.json`（几 KB）继续放仓库走 jsDelivr/raw。`update.json` 的 `apkUrls` 为有序数组，客户端只按顺序尝试，不关心每条 URL 属于哪种渠道。
+- **中期演进（GitHub Actions，可选）**：`.github/workflows/release.yml` 监听 `v*` tag 推送：构建 release APK → 计算 SHA-256/大小 → 生成指向该 tag 不可变 URL 的 `update.json` → 创建 GitHub Release 并上传 APK/`update.json`/`SHA256SUMS.txt` →（若仓库 Secrets 配了对象存储凭据）上传 APK 与清单到 CDN，未配置则跳过该步 → 提交 `update.json` 到 `main`。目标链路：**GitHub 开发 → CI 构建 → CDN 分发 → 客户端多源校验更新**。首版先手工按 16.3 发版，workflow 在 P7 接入。
+
+### 16.3 发版流程（每次发版按序执行）
 
 1. 提升 `versionCode`（整数，每次 +1）与 `versionName`（如 `1.0.1`）；用固定密钥构建 release APK，复制为 `apk/AccountGrabber-v<versionName>.apk`，计算并记录 SHA-256，更新 `SHA256SUMS.txt`。
-2. 更新根目录 `update.json`：`versionCode`、`versionName`、`apkUrls`（指向本版本 APK 的 4 条线路）、`apkSha256`、`apkSize`、`notes`。
-3. 更新 `README.md` 的当前版本、下载与更新说明；提交 `release: vX.Y.Z`。
-4. 打标签 `vX.Y.Z` 并推送；在 GitHub 创建同名 Release，上传 APK、`update.json`、`SHA256SUMS.txt`。
-5. 校验：`curl https://raw.githubusercontent.com/qyl123665408/account-grabber/main/update.json` 与 jsDelivr `@latest` 线路的 `versionCode` 一致；上一版 App 点"检查更新"能发现并升级到新版本。
+2. 若已启用自有 CDN：把 APK 上传到 `<cdnBase>/releases/v<versionName>/AccountGrabber-v<versionName>.apk`（未启用则跳过）。
+3. 更新根目录 `update.json`：`versionCode`、`versionName`、`apkUrls`（按 16.2 顺位：自有 CDN → jsDelivr `@v<版本>` ×3（仅当 APK ≤ 20 MB）→ 代理/Release/raw 兜底）、`apkSha256`、`apkSize`、`notes`。
+4. 更新 `README.md` 当前版本与下载说明；提交 `release: vX.Y.Z`。
+5. 打标签 `vX.Y.Z` 并推送（tag 快照包含 `update.json` 与该版本 `apk/`）；在 GitHub 创建同名 Release，上传 APK、`update.json`、`SHA256SUMS.txt`（P7 起由 Actions 自动完成）。
+6. 校验：`curl` 各清单线路（CDN、jsDelivr `@latest`、raw `main`）的 `versionCode` 与本版本一致；在**未开代理/无梯子**的网络上用上一版 App 点"检查更新"能发现并完成升级。
 
-> 清单与 APK 走 jsDelivr 的 `@latest`（解析到最新 Release 的不可变标签快照，避开 `@main` 的 CDN 长缓存）；`raw.githubusercontent.com/main` 永远作为兜底线路。
-
-### 16.3 更新清单 `update.json`
+### 16.4 更新清单 `update.json`
 
 ```json
 {
   "versionCode": 2,
   "versionName": "1.0.1",
   "apkUrls": [
-    "https://gcore.jsdelivr.net/gh/qyl123665408/account-grabber@latest/apk/AccountGrabber-v1.0.1.apk",
-    "https://fastly.jsdelivr.net/gh/qyl123665408/account-grabber@latest/apk/AccountGrabber-v1.0.1.apk",
-    "https://cdn.jsdelivr.net/gh/qyl123665408/account-grabber@latest/apk/AccountGrabber-v1.0.1.apk",
-    "https://raw.githubusercontent.com/qyl123665408/account-grabber/main/apk/AccountGrabber-v1.0.1.apk"
+    "https://cdn.example.com/account-grabber/releases/v1.0.1/AccountGrabber-v1.0.1.apk",
+    "https://gcore.jsdelivr.net/gh/qyl123665408/account-grabber@v1.0.1/apk/AccountGrabber-v1.0.1.apk",
+    "https://fastly.jsdelivr.net/gh/qyl123665408/account-grabber@v1.0.1/apk/AccountGrabber-v1.0.1.apk",
+    "https://cdn.jsdelivr.net/gh/qyl123665408/account-grabber@v1.0.1/apk/AccountGrabber-v1.0.1.apk",
+    "https://raw.githubusercontent.com/qyl123665408/account-grabber/v1.0.1/apk/AccountGrabber-v1.0.1.apk"
   ],
   "apkSha256": "<64 位小写 hex>",
   "apkSize": 18345678,
@@ -1068,23 +1087,29 @@ adb logcat -s AccountGrabber:V
 }
 ```
 
+- `apkUrls[0]` 为自有 CDN 占位示例，**未启用 CDN 时删除该行**；数组顺序即下载尝试顺序；APK 超 20 MB 时去掉 3 条 jsDelivr，改为 CDN + Release 资产 / 代理 / raw。
 - 必填：`versionCode`（≥1）、`versionName`、`apkUrls`（至少 1 条且均为 `https`；兼容 `apkUrl` + `apkUrlFallback` 两字段写法）、`apkSha256`（64 位 hex）。
 - 可选：`apkSize`、`notes`、`publishedAt`、`force`（布尔，默认 `false`；仅用于不兼容的强制升级）。
 - 解析用 kotlinx.serialization `ignoreUnknownKeys=true`（新增字段向后兼容）；清单 >256 KB、必填缺失、hex 非法或线路非 https 均判本次获取失败；首版单通道，不做多版本/多渠道。
 
-### 16.4 检查更新流程（App 内）
+### 16.5 检查更新流程（App 内）
 
 - **入口**：设置页「版本与更新」手动按钮；App 启动后在主进程后台自动检查（`updateCheckEnabled=true` 且距 `update_last_check_at` ≥ `updateCheckIntervalHours` 默认 24 小时）。
-- **线路**：4 条并发 GET（单线超时 7s，总等待 ≤9s；首条成功后最多再等 3s 收其他线路），URL 带 `?t=时间戳` 绕 CDN 缓存；取所有成功响应中 `versionCode` 最大的一份。**不调用 GitHub API**（避免匿名 60 次/时 403/429 限流）。
+- **清单线路**（全部并发 GET，单线超时 7s，总等待 ≤9s；首条成功后最多再等 3s 收其他线路；URL 带 `?t=时间戳` 绕缓存；取所有成功响应中 `versionCode` 最大的一份）：
+  1. debug 构建且 `updateManifestUrl` 非空 → 只用该地址（测试钩子）；
+  2. `updateCdnBaseUrl` 非空 → `<基址>/update.json`（自有 CDN，第一顺位）；
+  3. jsDelivr 三节点 `@latest/update.json`（gcore / fastly / cdn）；
+  4. `https://raw.githubusercontent.com/qyl123665408/account-grabber/main/update.json`（兜底）。
+  **不调用 GitHub API**（api.github.com 更易被墙/限流；静态文件即可）。
 - **比较**：`remote.versionCode > 本机 versionCode` → 有新版本；否则视为已是最新（`versionName` 仅展示）。无论结果如何都更新 `update_last_check_at`。手动检查才提示"已是最新"或失败原因；自动检查失败静默、不打扰。
 - **发现新版本**：自动检查 → 控制台顶部横幅"发现新版本 vX.Y.Z，查看"；手动检查 → 弹窗显示版本号、更新说明、包大小、`force` 标记。
 - **与调度互斥**：处于 RUNNING/PAUSED/STAGNATED 时只提示、不下载不安装；用户点"更新"时弹窗确认"将先停止服务再更新"，确认后走 4.1 正常停止流程（清 Profile、结束 Worker、关 HTTP）再进入下载。空闲（IDLE/STOPPED）直接下载。
 - **跳过此版本**：弹窗提供"跳过此版本"（记 `update_skipped_version_code`），仅抑制自动横幅；手动检查仍提示，可随时更新。
 
-### 16.5 下载、校验与安装
+### 16.6 下载、校验与安装
 
-1. **下载**：`DownloadManager` 到应用专属外部目录 `Android/data/<包名>/files/Download/update.apk`（不需要存储权限）；`VISIBILITY_VISIBLE_NOTIFY_COMPLETED` 显示下载通知；单线路失败按 `apkUrls` 顺序自动换线，全部失败给出提示。下载中可取消。
-2. **安装前校验**（四项全部通过才调起安装器；任一失败删除更新包并提示原因，不提供"忽略校验"）：
+1. **下载**：`DownloadManager` 到应用专属外部目录 `Android/data/<包名>/files/Download/update.apk`（不需要存储权限，支持断点续传）；`VISIBILITY_VISIBLE_NOTIFY_COMPLETED` 显示下载通知；按 `apkUrls` 顺序尝试（CDN → jsDelivr → 代理/raw），单线路失败自动换下一条，全部失败给出提示。下载中可取消。
+2. **安装前校验**（四项全部通过才调起安装器；任一失败删除更新包并提示原因，不提供"忽略校验"——镜像只是传输通道，签名才是安全边界）：
    - 文件 SHA-256 == 清单 `apkSha256`（若清单带 `apkSize` 同时核对字节数）；
    - `PackageManager.getPackageArchiveInfo` 可解析，且包名 == 本应用包名；
    - 归档 `versionCode` > 本机 `versionCode`（防降级/同版本重装）；
@@ -1092,15 +1117,15 @@ adb logcat -s AccountGrabber:V
 3. **安装**：`FileProvider`（`${applicationId}.fileprovider`，只暴露 `update.apk`）生成 content URI → `ACTION_VIEW`（MIME `application/vnd.android.package-archive`，`FLAG_GRANT_READ_URI_PERMISSION | FLAG_ACTIVITY_NEW_TASK`）。若 `canRequestPackageInstalls()` 为 false，先跳 `ACTION_MANAGE_UNKNOWN_APP_SOURCES` 授权页，返回后继续。
 4. **结果**：用户在系统安装器确认后覆盖安装，进程重启；Room 数据库（迁移）与分组进度保留。已下载未安装的包再次检查时可复用（重新做 SHA-256 校验）。
 
-### 16.6 配置、状态与测试钩子
+### 16.7 配置、状态与测试钩子
 
-- `configs` 新增列：`update_check_enabled`（默认 1）、`update_check_interval_hours`（默认 24，范围 1–168）、`update_last_check_at`（epoch ms，可空）、`update_skipped_version_code`（可空）、`update_manifest_url`（可空，仅 debug 生效）。
+- `configs` 新增列：`update_check_enabled`（默认 1）、`update_check_interval_hours`（默认 24，范围 1–168）、`update_last_check_at`（epoch ms，可空）、`update_skipped_version_code`（可空）、`update_cdn_base_url`（可空，自有 CDN 基址，V1.2）、`update_manifest_url`（可空，仅 debug 生效）。
 - `:core-update` 对外接口（供 UI/前台服务调用）：`check(manual): UpdateCheckResult`（`UpToDate` / `UpdateAvailable(manifest)` / `Failed(reason)`）、`download(manifest)`、`verifyAndInstall(file, manifest)`；内部拆 `UpdateChecker`（线路并发与节流）、`VersionComparator`、`UpdateManifest`（序列化与校验）、`ApkVerifier`、`UpdateDownloader`、`UpdateInstaller`，均为纯逻辑或薄 Android 封装，便于 JVM 单测。
-- 设置页「版本与更新」：当前 `versionName (versionCode)`、检查更新按钮、自动检查开关、上次检查时间、新版本说明与下载进度。
-- **测试钩子**：debug 构建可填 `updateManifestUrl` 指向 `http://127.0.0.1:8080/mock/update.json`；Mock 服务新增 `/mock/update.json`（可配 `versionCode`/`versionName`/`apkUrls`/`apkSha256`/`force`）与 `/mock/update.apk`（测试包），release 构建忽略该配置、固定官方 4 条线路。
-- **安全**：只接受 https 清单与下载线路（debug 覆盖除外）；清单只含版本元数据、不执行任何服务端下发的脚本/代码；下载的 APK 必须通过 16.5 四项校验。
+- 设置页「版本与更新」：当前 `versionName (versionCode)`、检查更新按钮、自动检查开关、上次检查时间、新版本说明与下载进度、自有 CDN 基址（可留空）。
+- **测试钩子**：debug 构建可填 `updateManifestUrl` 指向 `http://127.0.0.1:8080/mock/update.json`；Mock 服务新增 `/mock/update.json`（可配 `versionCode`/`versionName`/`apkUrls`/`apkSha256`/`force`）与 `/mock/update.apk`（测试包）；release 构建忽略 `updateManifestUrl`。
+- **安全**：默认线路只接受 https 清单与下载线路（debug 覆盖/回环地址除外）；清单只含版本元数据、不执行任何服务端下发的脚本/代码；下载的 APK 必须通过 16.6 四项校验。
 
-### 16.7 验证要求
+### 16.8 验证要求
 
-- JVM 单测（`core-update/src/test`）：见 12.2 检查更新条目。
-- 设备验收：见 12.3 附加 F（Mock 清单全流程）、附加 G（运行中只提示不打断、官方线路）。
+- JVM 单测（`core-update/src/test`）：见 12.2 检查更新条目（含清单线路顺序与 `apkUrls` 合规校验）。
+- 设备验收：见 12.3 附加 F（Mock 清单全流程）、附加 G（运行中只提示不打断；**关闭代理/无梯子**网络下 jsDelivr 与 raw 线路能取到清单；配置 `updateCdnBaseUrl` 后 CDN 排第一顺位）。
