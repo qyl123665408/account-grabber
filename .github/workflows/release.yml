@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -89,10 +89,25 @@ jobs:
           keyPassword=$KEY_PASSWORD
           EOF
 
+      - name: Probe maven repositories
+        run: |
+          for u in \
+            "https://repo1.maven.org/maven2/com/google/devtools/ksp/com.google.devtools.ksp.gradle.plugin/2.0.21-1.0.28/com.google.devtools.ksp.gradle.plugin-2.0.21-1.0.28.pom" \
+            "https://plugins.gradle.org/m2/com/google/devtools/ksp/com.google.devtools.ksp.gradle.plugin/2.0.21-1.0.28/com.google.devtools.ksp.gradle.plugin-2.0.21-1.0.28.pom" \
+            "https://dl.google.com/dl/android/maven2/com/android/tools/build/gradle/8.2.2/gradle-8.2.2.pom"; do
+            echo "$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$u") $u"
+          done
+          echo "--- java ---"; java -version 2>&1
+          echo "--- gradle init ---"; ls ~/.gradle/init.d 2>/dev/null || true; cat ~/.gradle/gradle.properties 2>/dev/null || true
+
       - name: Build release APK
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleRelease --no-daemon --console=plain
+          if ! ./gradlew :app:assembleRelease --no-daemon --console=plain --info > /tmp/gradle_build.log 2>&1; then
+            grep -nE "Resource missing|status code|Could not (GET|resolve)|Received|refused|timed out|What went wrong|^e: " /tmp/gradle_build.log | head -100
+            exit 1
+          fi
+          tail -5 /tmp/gradle_build.log
 
       - name: Write apk/, update.json and sync to main
         id: publish
