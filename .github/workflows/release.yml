@@ -154,6 +154,8 @@ jobs:
           if size <= 20 * 1024 * 1024:
               for node in ("gcore", "fastly", "cdn"):
                   urls.append(f"https://{node}.jsdelivr.net/gh/qyl123665408/account-grabber@v{version}/apk/{file_name}")
+          # GitHub Release 资产地址（仓库页面即可直接点击下载；APK > 20MB 时这是 jsDelivr 之外的主下载线路）
+          urls.append(f"https://github.com/qyl123665408/account-grabber/releases/download/v{version}/{file_name}")
           urls.append(f"https://raw.githubusercontent.com/qyl123665408/account-grabber/v{version}/apk/{file_name}")
           manifest = {
               "versionCode": code,
@@ -183,7 +185,10 @@ jobs:
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: AccountGrabber ${{ steps.ver.outputs.tag }}
-          body: 见仓库根目录 update.json（客户端通过静态清单检查更新）
+          body: |
+            AccountGrabber ${{ steps.ver.outputs.tag }} 正式版
+            - 安装包：见下方 Assets 中的 `account-grabber-${{ steps.ver.outputs.version }}.apk`
+            - 更新清单：`update.json`（客户端通过静态清单检查更新）
           files: |
             apk/${{ steps.publish.outputs.file }}
             update.json
