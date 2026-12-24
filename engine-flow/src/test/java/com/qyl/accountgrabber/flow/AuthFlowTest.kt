@@ -2,6 +2,7 @@ package com.qyl.accountgrabber.flow
 
 import com.qyl.accountgrabber.model.DialogAutoConfirm
 import com.qyl.accountgrabber.model.LoadResult
+import com.qyl.accountgrabber.model.ModalConfirmResult
 import com.qyl.accountgrabber.model.PageGateway
 import com.qyl.accountgrabber.model.PageNode
 import com.qyl.accountgrabber.model.PageRect
@@ -41,6 +42,9 @@ class AuthFlowTest {
         var onScroll: () -> Unit = {}
         var onScrollNode: (Int) -> Unit = {}
         var onBack: () -> Unit = {}
+        var modalConfirmResult: ModalConfirmResult = ModalConfirmResult(reason = "UNSUPPORTED")
+        var onModalConfirm: () -> Unit = {}
+        val modalConfirmCalls = mutableListOf<String>()
 
         override suspend fun ping(): WorkerCapabilities = WorkerCapabilities()
         override suspend fun load(url: String, timeoutMs: Long): LoadResult = LoadResult(ok = true, finalUrl = url)
@@ -81,6 +85,11 @@ class AuthFlowTest {
         override suspend fun setDialogAutoConfirm(mode: String): Boolean {
             dialogModes += mode
             return true
+        }
+        override suspend fun clickModalConfirm(): ModalConfirmResult {
+            modalConfirmCalls += "clickModalConfirm"
+            onModalConfirm()
+            return modalConfirmResult
         }
     }
 
@@ -635,6 +644,132 @@ class AuthFlowTest {
         assertEquals("应先点退出登录，再点确认弹层的确定；不能反复点遮罩后的退出入口", listOf(22, 32), gw.tapped)
         assertTrue("不应把「取消」当确认", !gw.tapped.contains(31))
         assertTrue("不应走被遮罩退出按钮的 DOM click 兜底", gw.fallbackTapped.isEmpty())
+    }
+
+    @Test
+    fun `logoutForClaim uses dom modal confirm when snapshot misses confirm button`() {
+        // V1.11 真实主因：uni-fade-enter opacity:0 在离屏 WebView 不推进，SNAPSHOT 的 styleVisible 过滤掉确认按钮，
+        // 只剩 pageText 有「退出当前帐户？ 取消 确定」；必须走 DOM 级弹层确认，且不再点遮罩后的退出登录。
+        val time = FakeTime()
+        val meTop = snap(
+            listOf(
+                node(20, text = "mock_user_001", x = 40f, y = 120f),
+                node(22, text = "退出登录", tag = "button", clickable = true, x = 80f, y = 1200f, w = 920f, h = 52f),
+            ),
+            pageText = "mock_user_001 退出登录 首页 我的",
+        ).copy(finalUrl = "https://demo.example/user/index", title = "帐号")
+        val modalWithoutConfirmNode = snap(
+            listOf(
+                node(20, text = "mock_user_001", x = 40f, y = 120f),
+                node(22, text = "退出登录", tag = "button", clickable = true, x = 80f, y = 1200f, w = 920f, h = 52f)
+                    .copy(obscured = true, obscuredBy = "div.uni-mask[pos=fixed,z=999,pe=auto,txt=]"),
+                node(30, text = "退出当前帐户？", x = 180f, y = 760f, w = 720f, h = 60f),
+                node(31, text = "取消", tag = "div", className = "uni-modal__btn uni-modal__btn_default", x = 120f, y = 900f, w = 400f, h = 90f),
+            ),
+            pageText = "mock_user_001 退出登录 首页 我的 提示 退出当前帐户？ 取消 确定",
+        ).copy(finalUrl = "https://demo.example/user/index", title = "帐号")
+        val loggedOut = snap(
+            listOf(
+                node(80, text = "请登录", x = 40f, y = 120f),
+                node(23, text = "我的", tag = "a", clickable = true, x = 900f, y = 1800f, w = 180f, h = 56f, inBar = true),
+            ),
+            pageText = "请登录 密码：请登录 我的",
+        ).copy(finalUrl = "https://demo.example/loggedout", title = "登录")
+        val gw = FakeGateway(meTop)
+        gw.onTap = { id -> if (id == 22) gw.snapshot = modalWithoutConfirmNode }
+        gw.modalConfirmResult = ModalConfirmResult(
+            found = true, clicked = true, text = "确定", tag = "div",
+            className = "uni-modal__btn uni-modal__btn_primary", container = "div.uni-modal",
+            candidates = listOf("确定|div|uni-modal__btn_primary", "取消|div|uni-modal__btn_default"),
+            reason = "DOM_CLICKED",
+        )
+        gw.onModalConfirm = { gw.snapshot = loggedOut }
+        val flow = newFlow(gw, time)
+        val ok = kotlinx.coroutines.runBlocking { flow.logoutForClaim(timeoutMs = 9000, normalizeBeforeLogout = true) }
+        assertTrue("快照缺失确认按钮时 DOM 级弹层确认应生效并退出成功", ok)
+        assertEquals("只点过页面级退出登录一次，弹层打开后不再点背景退出", listOf(22), gw.tapped)
+        assertTrue("不应走背景退出按钮的 DOM click 兜底", gw.fallbackTapped.isEmpty())
+        assertEquals("应调用一次 DOM 级弹层确认", 1, gw.modalConfirmCalls.size)
+    }
+
+    @Test
+    fun `logoutForClaim fails with confirm button diagnostics when dom modal confirm cannot click`() {
+        val time = FakeTime()
+        val meTop = snap(
+            listOf(
+                node(20, text = "mock_user_001", x = 40f, y = 120f),
+                node(22, text = "退出登录", tag = "button", clickable = true, x = 80f, y = 1200f, w = 920f, h = 52f),
+            ),
+            pageText = "mock_user_001 退出登录 首页 我的",
+        ).copy(finalUrl = "https://demo.example/user/index", title = "帐号")
+        val modalWithoutConfirmNode = snap(
+            listOf(
+                node(20, text = "mock_user_001", x = 40f, y = 120f),
+                node(22, text = "退出登录", tag = "button", clickable = true, x = 80f, y = 1200f, w = 920f, h = 52f)
+                    .copy(obscured = true, obscuredBy = "div.uni-mask[pos=fixed,z=999,pe=auto,txt=]"),
+                node(30, text = "退出当前帐户？", x = 180f, y = 760f, w = 720f, h = 60f),
+                node(31, text = "取消", tag = "div", className = "uni-modal__btn uni-modal__btn_default", x = 120f, y = 900f, w = 400f, h = 90f),
+            ),
+            pageText = "mock_user_001 退出登录 首页 我的 提示 退出当前帐户？ 取消 继续操作",
+        ).copy(finalUrl = "https://demo.example/user/index", title = "帐号")
+        val gw = FakeGateway(meTop)
+        gw.onTap = { id -> if (id == 22) gw.snapshot = modalWithoutConfirmNode }
+        gw.modalConfirmResult = ModalConfirmResult(
+            found = true, clicked = false, reason = "MODAL_BUTTONS_NOT_FOUND",
+            candidates = listOf("取消|div|uni-modal__btn_default", "继续操作|div|uni-modal__btn|rect=560,900,400x90"),
+        )
+        val flow = newFlow(gw, time)
+        var err = ""
+        try {
+            kotlinx.coroutines.runBlocking { flow.logoutForClaim(timeoutMs = 9000, normalizeBeforeLogout = true) }
+            fail("DOM 级确认无法点击时应失败并留证")
+        } catch (e: AuthException) {
+            err = e.message ?: ""
+        }
+        assertTrue("失败应明确是确认弹窗/确认按钮问题: $err", err.contains("退出确认弹窗已出现") && err.contains("DOM 级确认按钮"))
+        assertTrue("失败诊断应包含候选按钮: $err", err.contains("继续操作") && err.contains("取消"))
+        assertFalse("不应误报成未找到页面级退出入口: $err", err.contains("未找到页面级「退出登录」入口"))
+        assertEquals("同一 DOM 兜底最多尝试 2 次", 2, gw.modalConfirmCalls.size)
+        assertEquals("弹层存在时绝不重复点击背景退出登录", listOf(22), gw.tapped)
+        assertTrue("不应通过背景退出按钮 DOM click 兜底", gw.fallbackTapped.isEmpty())
+    }
+
+    @Test
+    fun `logoutForClaim confirms english OK button and never cancels`() {
+        val time = FakeTime()
+        val meTop = snap(
+            listOf(
+                node(22, text = "退出登录", tag = "button", clickable = true, x = 80f, y = 1200f, w = 920f, h = 52f),
+            ),
+            pageText = "mock_user_001 退出登录 我的",
+        ).copy(finalUrl = "https://demo.example/user/index", title = "帐号")
+        val confirmModal = snap(
+            listOf(
+                node(22, text = "退出登录", tag = "button", clickable = true, x = 80f, y = 1200f, w = 920f, h = 52f)
+                    .copy(obscured = true, obscuredBy = "div.uni-mask[pos=fixed,z=999,pe=auto,txt=]"),
+                node(30, text = "退出当前帐户？", x = 180f, y = 760f, w = 720f, h = 60f),
+                node(31, text = "Cancel", tag = "div", className = "uni-modal__btn uni-modal__btn_default", x = 120f, y = 900f, w = 400f, h = 90f),
+                node(32, text = "OK", tag = "div", className = "uni-modal__btn uni-modal__btn_primary", x = 560f, y = 900f, w = 400f, h = 90f),
+            ),
+            pageText = "mock_user_001 退出登录 提示 退出当前帐户？ Cancel OK 首页 我的",
+        ).copy(finalUrl = "https://demo.example/user/index", title = "帐号")
+        val loggedOut = snap(
+            listOf(node(80, text = "请登录", x = 40f, y = 120f)),
+            pageText = "请登录 密码：请登录 我的",
+        ).copy(finalUrl = "https://demo.example/loggedout", title = "登录")
+        val gw = FakeGateway(meTop)
+        gw.onTap = { id ->
+            when (id) {
+                22 -> gw.snapshot = confirmModal
+                32 -> gw.snapshot = loggedOut
+            }
+        }
+        val flow = newFlow(gw, time)
+        val ok = kotlinx.coroutines.runBlocking { flow.logoutForClaim(timeoutMs = 9000, normalizeBeforeLogout = true) }
+        assertTrue("英文 OK 确认按钮应识别并退出成功", ok)
+        assertEquals(listOf(22, 32), gw.tapped)
+        assertFalse("绝不点 Cancel", gw.tapped.contains(31))
+        assertTrue("快照能识别确认按钮时无需 DOM 兜底", gw.modalConfirmCalls.isEmpty())
     }
 
     @Test

@@ -25,6 +25,7 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.qyl.accountgrabber.model.DialogAutoConfirm
 import com.qyl.accountgrabber.model.LoadResult
+import com.qyl.accountgrabber.model.ModalConfirmResult
 import com.qyl.accountgrabber.model.PageSnapshot
 import com.qyl.accountgrabber.model.TapResult
 import com.qyl.accountgrabber.model.WaitResult
@@ -286,6 +287,17 @@ class WebPage(
             delay(120)
         }
         @Suppress("UNREACHABLE_CODE") WaitResult(matched = false)
+    }
+
+    /** DOM 级弹层确认兜底（V1.11）：绕过 opacity/visibility 过滤找弹层主按钮并 DOM click */
+    suspend fun clickModalConfirm(): ModalConfirmResult {
+        val raw = evaluateJsString(DomScripts.CLICK_MODAL_CONFIRM, 6000)
+            ?: return ModalConfirmResult(reason = "JS_NO_RESULT")
+        return try {
+            json.decodeFromString(ModalConfirmResult.serializer(), raw)
+        } catch (t: Throwable) {
+            ModalConfirmResult(reason = "PARSE_ERROR:${t.message ?: ""}".take(120))
+        }
     }
 
     /** 按 CSS 坐标点击（OCR 兜底点弹窗图标小叉用） */

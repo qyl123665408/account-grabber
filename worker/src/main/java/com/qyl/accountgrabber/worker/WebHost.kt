@@ -78,6 +78,10 @@ class WebHost(private val registry: WebSessionRegistry) {
                 val res = registry.page(req.slot).tapAt(p.x, p.y, p.viewportWidth)
                 ok(req, data = json.encodeToString(res))
             }
+            WorkerProtocol.T_CLICK_MODAL_CONFIRM -> {
+                val res = registry.page(req.slot).clickModalConfirm()
+                ok(req, data = json.encodeToString(res))
+            }
             WorkerProtocol.T_SHUTDOWN -> {
                 registry.clearAllPages()
                 ok(req)

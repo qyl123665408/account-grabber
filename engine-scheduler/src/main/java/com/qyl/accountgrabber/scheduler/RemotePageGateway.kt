@@ -2,6 +2,7 @@ package com.qyl.accountgrabber.scheduler
 
 import com.qyl.accountgrabber.model.FailureType
 import com.qyl.accountgrabber.model.LoadResult
+import com.qyl.accountgrabber.model.ModalConfirmResult
 import com.qyl.accountgrabber.model.PageGateway
 import com.qyl.accountgrabber.model.PageSnapshot
 import com.qyl.accountgrabber.model.TapResult
@@ -135,6 +136,16 @@ class RemotePageGateway(
             8000,
         ) ?: return false
         return resp.data == "true"
+    }
+
+    override suspend fun clickModalConfirm(): ModalConfirmResult {
+        val resp = callSoft(WorkerProtocol.T_CLICK_MODAL_CONFIRM, "{}", 10000)
+            ?: return ModalConfirmResult(reason = "WORKER_ERROR")
+        return try {
+            json.decodeFromString(ModalConfirmResult.serializer(), resp.data ?: "{}")
+        } catch (t: Throwable) {
+            ModalConfirmResult(reason = "BAD_RESPONSE:${t.message ?: ""}".take(120))
+        }
     }
 
     companion object {

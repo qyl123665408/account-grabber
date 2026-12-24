@@ -379,6 +379,196 @@ object DomScripts {
 })()
 """.trimIndent()
 
+    /**
+     * V1.11 DOM 级退出确认弹层兜底：不依赖 SNAPSHOT 的 styleVisible/opacity 过滤，
+     * 直接在弹层容器（uni-modal/role=dialog/自定义 modal/popup）内找主确认按钮并 DOM click。
+     * 返回 JSON 字符串（ModalConfirmResult）。
+     */
+    val CLICK_MODAL_CONFIRM = """
+(function(){
+  try {
+    function norm(s){ return String(s || '').replace(/\s+/g, ' ').trim(); }
+    function compact(s){ return norm(s).replace(/\s+/g, ''); }
+    function tagOf(el){ return (el && el.tagName) ? String(el.tagName).toLowerCase() : ''; }
+    function clsOf(el){
+      try { return String((el && el.getAttribute && el.getAttribute('class')) || '') + ' ' + String((el && el.id) || ''); } catch(e){ return ''; }
+    }
+    function inModal(el){
+      var cur = el, depth = 0;
+      while (cur && cur.nodeType === 1 && depth <= 16) {
+        var tg = tagOf(cur);
+        var cls = clsOf(cur);
+        var role = '';
+        var aria = '';
+        try { role = String(cur.getAttribute('role') || '').toLowerCase(); } catch(e1){}
+        try { aria = String(cur.getAttribute('aria-modal') || '').toLowerCase(); } catch(e2){}
+        if (tg === 'uni-modal' || role === 'dialog' || role === 'alertdialog' || aria === 'true') return true;
+        if (/(^|[\s_-])(modal|dialog|popup|confirm|alert|overlay|mask)([\s_-]|$)/i.test(cls)) return true;
+        cur = cur.parentElement; depth++;
+      }
+      return false;
+    }
+    function modalText(){
+      var out = [];
+      var sels = ['uni-modal', '.uni-modal', '.uni-dialog', '.uni-popup', '.uni-popup__wrapper', '[role="dialog"]', '[aria-modal="true"]'];
+      for (var i=0;i<sels.length;i++) {
+        var list = [];
+        try { list = document.querySelectorAll(sels[i]); } catch(e){ list = []; }
+        for (var j=0;j<list.length;j++) {
+          var el = list[j];
+          if (!el) continue;
+          var cs = null;
+          try { cs = window.getComputedStyle(el); } catch(e2){}
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) continue;
+          try { out.push(String(el.textContent || '')); } catch(e3){}
+        }
+      }
+      return compact(out.join(' '));
+    }
+    function contextOk(){
+      var page = compact(document.body ? (document.body.innerText || document.body.textContent || '') : '');
+      var modal = modalText();
+      var strong = /退出当前帐|退出当前账|退出此帐|退出此账|退出帐号？|退出账号？|是否退出|退出登录吗|退出登陆吗|要退出吗|确定要退出|确认要退出|logoutcurrentaccount|signoutcurrentaccount|log\s*out|sign\s*out/i;
+      if (strong.test(modal) || strong.test(page)) return true;
+      // 去掉页面背景「退出登录」入口，避免“确定 + 退出登录”拼接成“确定退出”误判无关弹窗
+      var pageNoLogout = page.replace(/退出登录/g, '').replace(/退出登陆/g, '');
+      if (/确认退出|确定退出/.test(modal) || /确认退出|确定退出/.test(pageNoLogout)) return true;
+      var allText = page + ' ' + modal;
+      var allLow = allText.toLowerCase();
+      var hasLogout = /退出登录|退出登陆|退出帐号|退出账号|退出当前帐|退出当前账/.test(allText);
+      var hasCancel = allText.indexOf('取消') >= 0 || allLow.indexOf('cancel') >= 0 || allText.indexOf('關閉') >= 0 || allText.indexOf('关闭') >= 0;
+      var hasOk = allText.indexOf('确定') >= 0 || allText.indexOf('確定') >= 0 || allText.indexOf('确认') >= 0 || allText.indexOf('確認') >= 0 || allLow.indexOf('ok') >= 0 || allLow.indexOf('confirm') >= 0;
+      // 仅凭页面背景里有「退出登录」+ 任意弹窗的取消/确定会误点无关弹窗（更新提示等）；
+      // 结构兜底还要求弹层自身文案带退出/切换/账号语义。
+      var modalLogout = /退出|切换|更换帐|更换账|当前帐|当前账|注销登录|log\s*out|sign\s*out|logout|signout/i.test(modal);
+      return hasLogout && hasCancel && hasOk && modal.length > 0 && modalLogout;
+    }
+    if (!contextOk()) {
+      return JSON.stringify({found:false, clicked:false, reason:'NOT_LOGOUT_CONFIRM_CONTEXT'});
+    }
+    var cancelRe = /取消|关闭|關閉|返回|注销|註銷|^否$|^不$|^no$|^nope$|^cancel$|^close$|^back$/i;
+    var confirmWords = ['确定','確定','确认','確認','确认退出','確認退出','确定退出','確定退出','好的','好','是','继续','繼續','ok','okay','confirm','yes','退出','退出登录','退出登陆','退出当前账号','退出当前帐号','退出当前帐户','退出当前账户'];
+    function normEn(s){ return compact(s).toLowerCase(); }
+    var confirmSet = {};
+    for (var wi=0; wi<confirmWords.length; wi++) confirmSet[normEn(confirmWords[wi])] = true;
+    var all = document.querySelectorAll('body *');
+    var cands = [];
+    var modalContainerSeen = false;
+    for (var ai=0; ai<all.length; ai++) {
+      var el = all[ai];
+      if (!el || el.nodeType !== 1) continue;
+      var tg = tagOf(el);
+      if (tg === 'script' || tg === 'style' || tg === 'noscript' || tg === 'meta' || tg === 'link' || tg === 'head') continue;
+      if (!inModal(el)) continue;
+      modalContainerSeen = true;
+      var raw = '';
+      try { raw = norm(el.innerText || ''); } catch(e0){}
+      if (!raw) { try { raw = norm(el.textContent || ''); } catch(e1){} }
+      if (!raw) { try { raw = norm((el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title'))) || ''); } catch(e2){} }
+      if (!raw || raw.length > 24) continue;
+      // 只保留最深层文本节点，避免按钮容器和内部 span 重复
+      var childSame = false;
+      for (var ci=0; ci<el.children.length; ci++) {
+        var ct = '';
+        try { ct = norm(el.children[ci].innerText || el.children[ci].textContent || ''); } catch(e3){}
+        if (ct === raw) { childSame = true; break; }
+      }
+      if (childSame) continue;
+      var cls = '';
+      try { cls = String((el.getAttribute && el.getAttribute('class')) || ''); } catch(e4){}
+      var idStr = '';
+      try { idStr = String(el.id || ''); } catch(e5){}
+      var clsLow = (cls + ' ' + idStr + ' ' + tg).toLowerCase();
+      var roleLow = '';
+      try { roleLow = String((el.getAttribute && el.getAttribute('role')) || '').toLowerCase(); } catch(e6){}
+      var pointer = false;
+      try { pointer = (window.getComputedStyle(el).cursor === 'pointer'); } catch(e7){}
+      var isBtn = (tg === 'button' || tg === 'a' || tg === 'uni-button') || roleLow === 'button' ||
+        /(^|[\s_-])(btn|button|primary|confirm)([\s_-]|$)/i.test(clsLow) ||
+        typeof el.onclick === 'function' || pointer;
+      var compactRaw = compact(raw);
+      var t = normEn(raw);
+      var isCancel = cancelRe.test(compactRaw) || cancelRe.test(t);
+      var isConfirm = !!confirmSet[t];
+      var primary = /primary|confirm|sure|right/.test(clsLow) && !/default|cancel|close/.test(clsLow);
+      // 弹层内普通标题/说明（非按钮、非确认词、非主按钮）不作为候选
+      if (!isBtn && !isConfirm && !primary) continue;
+      if (isCancel) continue;
+      var r = null;
+      try { r = el.getBoundingClientRect(); } catch(e8){}
+      if (!r || r.width <= 0 || r.height <= 0) continue;
+      var sc = 0;
+      if (isConfirm) sc += 40;
+      if (primary) sc += 30;
+      if (isBtn) sc += 10;
+      try {
+        var p = el.parentElement;
+        if (p) {
+          var ps = clsOf(p).toLowerCase();
+          if (/footer|ft|actions|btns|buttons|btn-group/.test(ps)) sc += 5;
+        }
+      } catch(e9){}
+      cands.push({el:el, text:raw, tag:tg, cls:cls, rect:r, score:sc});
+    }
+    if (!cands.length) {
+      return JSON.stringify({found: modalContainerSeen, clicked:false, reason: modalContainerSeen ? 'MODAL_BUTTONS_NOT_FOUND' : 'NO_MODAL_CONTAINER'});
+    }
+    cands.sort(function(a,b){
+      if (b.score !== a.score) return b.score - a.score;
+      var ay = a.rect.top + a.rect.height / 2, by = b.rect.top + b.rect.height / 2;
+      if (Math.abs(by - ay) > 1) return by - ay;
+      var ax = a.rect.left + a.rect.width / 2, bx = b.rect.left + b.rect.width / 2;
+      if (Math.abs(bx - ax) > 1) return bx - ax;
+      return 0;
+    });
+    var best = cands[0];
+    var summary = [];
+    for (var mi=0; mi<cands.length && mi<12; mi++) {
+      var c = cands[mi];
+      summary.push(c.text + '|' + c.tag + '|' + String(c.cls).slice(0,36) + '|score=' + c.score +
+        '|rect=' + Math.round(c.rect.left) + ',' + Math.round(c.rect.top) + ',' + Math.round(c.rect.width) + 'x' + Math.round(c.rect.height));
+    }
+    var clicked = false;
+    try {
+      if (typeof best.el.click === 'function') { best.el.click(); clicked = true; }
+    } catch(e10){}
+    if (!clicked) {
+      try {
+        var ev = document.createEvent('MouseEvents');
+        ev.initEvent('click', true, true);
+        best.el.dispatchEvent(ev);
+        clicked = true;
+      } catch(e11){}
+    }
+    var cont = '';
+    try {
+      var cur = best.el.parentElement, d = 0;
+      while (cur && cur.nodeType === 1 && d <= 16) {
+        var cc = (clsOf(cur) + ' ' + tagOf(cur)).toLowerCase();
+        if (/uni-modal|modal|dialog|popup|confirm/.test(cc)) {
+          cont = (tagOf(cur) + '.' + String((cur.getAttribute && cur.getAttribute('class')) || '').split(/\s+/).slice(0,2).join('.')).slice(0,80);
+          break;
+        }
+        cur = cur.parentElement; d++;
+      }
+    } catch(e12){}
+    return JSON.stringify({
+      found: true,
+      clicked: clicked,
+      text: best.text,
+      tag: best.tag,
+      className: best.cls,
+      container: cont,
+      rect: {x: best.rect.left, y: best.rect.top, width: best.rect.width, height: best.rect.height},
+      candidates: summary,
+      reason: clicked ? 'DOM_CLICKED' : 'CLICK_FAILED'
+    });
+  } catch(e) {
+    return JSON.stringify({found:false, clicked:false, reason:'JS_ERROR:' + String(e)});
+  }
+})()
+""".trimIndent()
+
     /** 聚焦并写入输入框（原生 setter + input/change 事件，兼容 Vue/React 受控组件） */
     fun buildTypeScript(nodeId: Int, jsonValueLiteral: String): String = """
 (function(){

@@ -305,6 +305,85 @@ class AuthRecognitionTest {
     }
 
     @Test
+    fun `dialog confirm supports traditional english and custom labels without inDialog`() {
+        listOf("確定", "OK", "确认退出", "退出当前帐户").forEach { label ->
+            val pageLogout = node(1, text = "退出登录", tag = "button", clickable = true, obscured = true, x = 80f, y = 1200f, w = 920f)
+            val cancel = node(2, text = "取消", tag = "div", className = "uni-modal__btn uni-modal__btn_default", x = 120f, y = 900f, w = 400f)
+            val okBtn = node(3, text = label, tag = "div", className = "uni-modal__btn uni-modal__btn_primary", x = 560f, y = 900f, w = 400f)
+            val s = PageSnapshot(
+                pageText = "提示 退出当前帐户？ 取消 $label 退出登录 首页 我的",
+                nodes = listOf(pageLogout, cancel, okBtn),
+                finalUrl = "https://demo.example/user/index",
+                title = "帐号",
+            )
+            val pick = AuthRecognizer.dialogConfirmButton(s, rules)
+            assertTrue("$label 应识别为确认按钮", pick.ok)
+            assertEquals("$label 应选确认按钮而不是取消/背景退出入口", 3, pick.node!!.id)
+            assertEquals("OK_TEXT_MODAL", pick.reason)
+        }
+    }
+
+    @Test
+    fun `dialog confirm structural fallback picks rightmost non cancel button with unknown label`() {
+        val title = node(5, text = "退出当前帐户？", inDialog = true, x = 120f, y = 800f)
+        val cancel = node(1, text = "取消", inDialog = true, clickable = true, x = 120f, y = 900f, w = 300f)
+        val left = node(2, text = "再想想", inDialog = true, clickable = true, x = 460f, y = 900f, w = 300f)
+        val right = node(3, text = "立即处理", inDialog = true, clickable = true, x = 760f, y = 900f, w = 300f)
+        val pick = AuthRecognizer.dialogConfirmButton(snap(listOf(title, cancel, left, right)), rules)
+        assertTrue(pick.ok)
+        assertEquals("未知文案时排除取消并选同一行最右侧主按钮", 3, pick.node!!.id)
+    }
+
+    @Test
+    fun `dialog confirm accepts clipped confirm button and never picks cancel close`() {
+        val close = node(1, text = "关闭", inDialog = true, clickable = true, x = 100f, y = 900f)
+        val cancel = node(2, text = "Cancel", inDialog = true, clickable = true, x = 240f, y = 900f)
+        val okBtn = node(3, text = "確定", inDialog = true, clickable = true, clipped = true, x = 560f, y = 900f)
+        val title = node(4, text = "退出当前帳號？", inDialog = true, y = 760f)
+        val pick = AuthRecognizer.dialogConfirmButton(snap(listOf(close, cancel, okBtn, title)), rules)
+        assertTrue(pick.ok)
+        assertEquals(3, pick.node!!.id)
+        assertEquals("OK", pick.reason)
+    }
+
+    @Test
+    fun `dialog confirm detects logout context from obscured logout plus cancel and confirm words`() {
+        val pageLogout = node(1, text = "退出登录", tag = "button", clickable = true, obscured = true, x = 80f, y = 1200f, w = 920f)
+            .copy(obscuredBy = "div.uni-mask[pos=fixed,z=999,pe=auto,txt=]")
+        val cancel = node(2, text = "取消", className = "uni-modal__btn uni-modal__btn_default", x = 120f, y = 900f, w = 400f)
+        val okBtn = node(3, text = "OK", className = "uni-modal__btn uni-modal__btn_primary", x = 560f, y = 900f, w = 400f)
+        val s = PageSnapshot(
+            pageText = "退出登录 首页 我的 取消 OK",
+            nodes = listOf(pageLogout, cancel, okBtn),
+            finalUrl = "https://demo.example/user/index",
+            title = "帐号",
+        )
+        assertTrue(AuthRecognizer.isLogoutConfirmContext(s))
+        val pick = AuthRecognizer.dialogConfirmButton(s, rules)
+        assertTrue(pick.ok)
+        assertEquals(3, pick.node!!.id)
+    }
+
+    @Test
+    fun `dialog failure diagnostic lists context mask text and button candidates`() {
+        val pageLogout = node(1, text = "退出登录", tag = "button", clickable = true, obscured = true, x = 80f, y = 1200f)
+            .copy(obscuredBy = "div.uni-mask[pos=fixed,z=999,pe=auto,txt=]")
+        val cancel = node(2, text = "取消", inDialog = true, clickable = true, x = 120f, y = 900f)
+        val custom = node(3, text = "继续操作", inDialog = true, clickable = true, x = 560f, y = 900f)
+        val s = PageSnapshot(
+            pageText = "提示 退出当前帐户？ 取消 继续操作 退出登录 首页 我的",
+            nodes = listOf(pageLogout, cancel, custom),
+            finalUrl = "https://demo.example/user/index",
+            title = "帐号",
+        )
+        val diag = AuthRecognizer.dialogFailureDiagnostic(s)
+        assertTrue("应包含弹层语境: $diag", diag.contains("弹层语境=true"))
+        assertTrue("应包含遮罩信息: $diag", diag.contains("uni-mask"))
+        assertTrue("应包含页面文本片段: $diag", diag.contains("退出当前帐户"))
+        assertTrue("应包含候选按钮: $diag", diag.contains("取消") && diag.contains("继续操作") && diag.contains("rect="))
+    }
+
+    @Test
     fun `nav action picks settings on me page then switch account on settings page`() {
         val settingsEntry = node(1, text = "系统设置 ›", tag = "a", className = "cell", clickable = true, x = 0f, y = 360f, w = 1080f, h = 56f)
         val task = node(2, text = "任务中心 ›", className = "cell", x = 0f, y = 150f, w = 1080f, h = 56f)

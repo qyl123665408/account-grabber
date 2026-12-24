@@ -38,6 +38,7 @@ object WorkerProtocol {
     const val T_GO_BACK = "goBack"
     const val T_SET_DIALOG_POLICY = "setDialogPolicy"
     const val T_TAP_AT = "tapAt"
+    const val T_CLICK_MODAL_CONFIRM = "clickModalConfirm"
     const val T_SHUTDOWN = "shutdown"
 }
 

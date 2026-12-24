@@ -84,6 +84,20 @@ data class TapResult(
     val rect: PageRect? = null,
 )
 
+/** DOM 级弹层确认结果（V1.11：绕过离屏 WebView opacity/visibility 过滤，直接找弹层主按钮并 DOM click） */
+@Serializable
+data class ModalConfirmResult(
+    val found: Boolean = false,
+    val clicked: Boolean = false,
+    val text: String = "",
+    val tag: String = "",
+    val className: String = "",
+    val container: String = "",
+    val rect: PageRect? = null,
+    val candidates: List<String> = emptyList(),
+    val reason: String = "",
+)
+
 @Serializable
 data class WorkerCapabilities(
     val pid: Int = 0,
@@ -135,4 +149,7 @@ interface PageGateway {
 
     /** 按 CSS 坐标点击（OCR 兜底点弹窗图标小叉用）；默认不支持 */
     suspend fun tapAt(x: Float, y: Float, viewportWidth: Float): Boolean = false
+
+    /** DOM 级退出确认弹层兜底：在页面弹层容器内找主确认按钮并 DOM click（绕过 opacity/节点过滤）；默认不支持 */
+    suspend fun clickModalConfirm(): ModalConfirmResult = ModalConfirmResult(reason = "UNSUPPORTED")
 }

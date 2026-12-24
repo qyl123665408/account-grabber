@@ -1,6 +1,7 @@
 package com.qyl.accountgrabber.flow
 
 import com.qyl.accountgrabber.model.DialogAutoConfirm
+import com.qyl.accountgrabber.model.ModalConfirmResult
 import com.qyl.accountgrabber.model.PageGateway
 import com.qyl.accountgrabber.model.PageNode
 import com.qyl.accountgrabber.model.PageSnapshot
@@ -292,6 +293,8 @@ class AuthFlow(
         var backCount = 0
         var policySet = false
         var lastLogoutClickAt = -1L
+        var domModalConfirmAttempts = 0
+        var lastDomConfirm: ModalConfirmResult? = null
         try {
             policySet = gateway.setDialogAutoConfirm(DialogAutoConfirm.LOGOUT_SWITCH)
             if (policySet) log("CLAIM_LOGOUT", "已开启 JS confirm 退出语境自动确认（仅退出）")
@@ -310,16 +313,19 @@ class AuthFlow(
                 // 2) 退出确认弹层优先于 deadline 检查：真实站点点击「退出登录」后出现
                 //    「退出当前帐户？ 取消 确定」uni.showModal 遮罩；即使弹层在截止前一刻才出现也要点确认。
                 //    V1.10：兼容 uni.showModal 节点未被 inDialog 标记的情况（按整页确认语境 + 独立确认词兜底）。
+                //    V1.11：弹层语境成立但快照未识别到确认按钮（离屏 WebView opacity:0 被过滤/多语言/裁剪）时，
+                //    绝不继续点遮罩后的背景「退出登录」，改走 Worker DOM 级弹层确认兜底（绕过 styleVisible/opacity）。
                 val confirmPick = AuthRecognizer.dialogConfirmButton(snap, rules)
                 val confirmNode = confirmPick.node
+                val modalContext = AuthRecognizer.isLogoutConfirmContext(snap)
                 if (confirmNode != null) {
                     val key = "${signature(snap)}#${confirmNode.id}"
                     val tries = confirmClickAttempts[key] ?: 0
                     if (tries >= 2) {
                         throw AuthException(
-                            "检测到退出确认弹层但连续两次点击确认无效（确认按钮=${AuthRecognizer.safeTextOf(confirmNode)}," +
+                            "退出确认弹窗已出现，但连续两次点击确认按钮无效（确认按钮=${AuthRecognizer.safeTextOf(confirmNode)}," +
                                 " id=${confirmNode.id}, inDialog=${confirmNode.inDialog}, reason=${confirmPick.reason}, " +
-                                "page=${snap.title} url=${snap.finalUrl}）"
+                                "page=${snap.title} url=${snap.finalUrl}）${logoutDiag(snap, rules)}"
                         )
                     }
                     confirmClickAttempts[key] = tries + 1
@@ -340,14 +346,64 @@ class AuthFlow(
                         }
                     }
                     val after = waitFor(1800) { s ->
-                        AuthRecognizer.isLoggedOut(s, rules) ||
-                            AuthRecognizer.dialogConfirmButton(s, rules).node == null
+                        AuthRecognizer.isLoggedOut(s, rules) || !AuthRecognizer.isLogoutConfirmContext(s)
                     }
                     if (after != null && AuthRecognizer.isLoggedOut(after, rules)) return true
-                    if (after != null && AuthRecognizer.dialogConfirmButton(after, rules).node == null) {
+                    if (after != null && !AuthRecognizer.isLogoutConfirmContext(after)) {
                         // 确认框已关闭：给退出请求/页面跳转一点时间，避免立刻又重复点退出入口
                         if (waitFor(2500) { s -> AuthRecognizer.isLoggedOut(s, rules) } != null) return true
                         log("CLAIM_LOGOUT", "退出确认弹层已关闭，但页面仍未进入未登录态，继续复查")
+                    }
+                    continue
+                }
+                if (modalContext) {
+                    if (domModalConfirmAttempts >= 2) {
+                        val last = lastDomConfirm
+                        throw AuthException(
+                            "退出确认弹窗已出现，但连续两次 DOM 级确认点击无效（lastClicked=${last?.clicked}, " +
+                                "text=${last?.text.orEmpty()}, cls=${last?.className.orEmpty().take(48)}, reason=${last?.reason.orEmpty()}, " +
+                                "page=${snap.title} url=${snap.finalUrl}）${logoutDiag(snap, rules)}"
+                        )
+                    }
+                    domModalConfirmAttempts += 1
+                    lastLogoutClickAt = time.now()
+                    log(
+                        "CLAIM_LOGOUT",
+                        "确认弹层已出现但快照未识别到确认按钮（context=true, reason=${confirmPick.reason}），" +
+                            "调用 DOM 级弹层确认兜底（第 $domModalConfirmAttempts 次）",
+                    )
+                    val res: ModalConfirmResult = try {
+                        gateway.clickModalConfirm()
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (t: Throwable) {
+                        ModalConfirmResult(reason = "EX:${t.message ?: t.javaClass.simpleName}".take(120))
+                    }
+                    lastDomConfirm = res
+                    log(
+                        "CLAIM_LOGOUT",
+                        "DOM 弹层确认结果：found=${res.found}, clicked=${res.clicked}, text=${res.text}, tag=${res.tag}, " +
+                            "cls=${res.className.take(48)}, container=${res.container}, reason=${res.reason}, " +
+                            "candidates=${res.candidates.joinToString(" | ").ifEmpty { "无" }}",
+                    )
+                    if (!res.clicked) {
+                        if (domModalConfirmAttempts >= 2) {
+                            throw AuthException(
+                                "退出确认弹窗已出现，但 DOM 级确认按钮未找到/无法点击（reason=${res.reason}, found=${res.found}, " +
+                                    "candidates=${res.candidates.joinToString(" | ").ifEmpty { "无" }}, " +
+                                    "page=${snap.title} url=${snap.finalUrl}）${logoutDiag(snap, rules)}"
+                            )
+                        }
+                        pause(400)
+                        continue
+                    }
+                    val after = waitFor(1800) { s ->
+                        AuthRecognizer.isLoggedOut(s, rules) || !AuthRecognizer.isLogoutConfirmContext(s)
+                    }
+                    if (after != null && AuthRecognizer.isLoggedOut(after, rules)) return true
+                    if (after != null && !AuthRecognizer.isLogoutConfirmContext(after)) {
+                        if (waitFor(2500) { s -> AuthRecognizer.isLoggedOut(s, rules) } != null) return true
+                        log("CLAIM_LOGOUT", "DOM 级确认已点击且弹层消失，但页面仍未进入未登录态，继续复查")
                     }
                     continue
                 }
@@ -401,10 +457,11 @@ class AuthFlow(
                             }
                             val after = waitFor(3000) { s ->
                                 AuthRecognizer.isLoggedOut(s, rules) ||
-                                    AuthRecognizer.dialogConfirmButton(s, rules).node != null
+                                    AuthRecognizer.dialogConfirmButton(s, rules).node != null ||
+                                    AuthRecognizer.isLogoutConfirmContext(s)
                             }
                             if (after != null && AuthRecognizer.isLoggedOut(after, rules)) return true
-                            if (after != null && AuthRecognizer.dialogConfirmButton(after, rules).node != null) continue
+                            if (after != null && (AuthRecognizer.dialogConfirmButton(after, rules).node != null || AuthRecognizer.isLogoutConfirmContext(after))) continue
                             pause(600)
                             continue
                         }
@@ -415,10 +472,11 @@ class AuthFlow(
                         tap(pageLogout.id)
                         val after = waitFor(2500) { s ->
                             AuthRecognizer.isLoggedOut(s, rules) ||
-                                AuthRecognizer.dialogConfirmButton(s, rules).node != null
+                                AuthRecognizer.dialogConfirmButton(s, rules).node != null ||
+                                AuthRecognizer.isLogoutConfirmContext(s)
                         }
                         if (after != null && AuthRecognizer.isLoggedOut(after, rules)) return true
-                        if (after != null && AuthRecognizer.dialogConfirmButton(after, rules).node != null) continue
+                        if (after != null && (AuthRecognizer.dialogConfirmButton(after, rules).node != null || AuthRecognizer.isLogoutConfirmContext(after))) continue
                         // 未确认退出时给页面留出提交/跳转时间，再重新取快照判断
                         pause(600)
                         continue
@@ -594,7 +652,9 @@ class AuthFlow(
             append(" 可滚动目标=${target?.id ?: -1}")
             val confirm = AuthRecognizer.dialogConfirmButton(snap, rules)
             append(" 确认按钮=${confirm.node?.let { "${it.id}:${AuthTexts.compact(AuthRecognizer.safeTextOf(it))}:dlg=${it.inDialog}" } ?: "未识别(${confirm.reason})"}")
-            if (snap.pageText.contains("退出当前帐") || snap.pageText.contains("退出当前账")) append(" 页面含退出确认弹层文案")
+            val modalContext = AuthRecognizer.isLogoutConfirmContext(snap)
+            append(" 确认弹层上下文=$modalContext")
+            if (modalContext) append(" ${AuthRecognizer.dialogFailureDiagnostic(snap)}")
         }
     }
 
