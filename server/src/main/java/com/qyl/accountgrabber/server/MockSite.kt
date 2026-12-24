@@ -15,6 +15,7 @@ import java.util.UUID
  * 更新测试钩子（V1.2）：/mock/update.json 与 /mock/update.apk。
  */
 class MockSite(private val state: MockState) {
+    private val dailySite = MockDailySite()
 
     private val placeholderApk: ByteArray by lazy { "MOCK-APK-PLACEHOLDER-NOT-INSTALLABLE".repeat(64).toByteArray() }
 
@@ -63,6 +64,9 @@ class MockSite(private val state: MockState) {
         val uri = session.uri.trimEnd('/').ifEmpty { "/" }
         if (!uri.startsWith("/mock")) return null
         val method = session.method
+        if (uri == "/mock/daily" || uri.startsWith("/mock/daily/")) {
+            return dailySite.handle(session, uri, method)
+        }
         val files = HashMap<String, String>()
         if (method == Method.POST) {
             try {

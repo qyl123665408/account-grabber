@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.List
@@ -66,18 +67,24 @@ fun AccountGrabberApp(vm: AppViewModel) {
                 NavigationBarItem(
                     selected = tab == 2,
                     onClick = { tab = 2; vm.refreshAll() },
-                    icon = { Icon(Icons.Filled.List, contentDescription = null) },
-                    label = { Text("账号") },
+                    icon = { Icon(Icons.Filled.DateRange, contentDescription = null) },
+                    label = { Text("每日") },
                 )
                 NavigationBarItem(
                     selected = tab == 3,
                     onClick = { tab = 3; vm.refreshAll() },
+                    icon = { Icon(Icons.Filled.List, contentDescription = null) },
+                    label = { Text("账号") },
+                )
+                NavigationBarItem(
+                    selected = tab == 4,
+                    onClick = { tab = 4; vm.refreshAll() },
                     icon = { Icon(Icons.Filled.Info, contentDescription = null) },
                     label = { Text("日志") },
                 )
                 NavigationBarItem(
-                    selected = tab == 4,
-                    onClick = { tab = 4 },
+                    selected = tab == 5,
+                    onClick = { tab = 5 },
                     icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
                     label = { Text("设置") },
                 )
@@ -88,8 +95,9 @@ fun AccountGrabberApp(vm: AppViewModel) {
             when (tab) {
                 0 -> ConsoleScreen(vm)
                 1 -> GroupsScreen(vm)
-                2 -> AccountsScreen(vm)
-                3 -> LogsScreen(vm)
+                2 -> DailyScreen(vm)
+                3 -> AccountsScreen(vm)
+                4 -> LogsScreen(vm)
                 else -> SettingsScreen(vm)
             }
         }

@@ -11,6 +11,8 @@ import com.qyl.accountgrabber.data.export.Exporter
 import com.qyl.accountgrabber.model.AccountInfo
 import com.qyl.accountgrabber.model.AccountStatus
 import com.qyl.accountgrabber.model.AppConfig
+import com.qyl.accountgrabber.model.AutomationModes
+import com.qyl.accountgrabber.model.DailyConfig
 import com.qyl.accountgrabber.model.ExportFormat
 import com.qyl.accountgrabber.model.GroupInfo
 import com.qyl.accountgrabber.model.LogEntry
@@ -61,6 +63,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val scope = viewModelScope
 
     val snapshot = container.scheduler.snapshot
+    val dailySnapshot = container.dailyScheduler.snapshot
     val serverStatus = container.serverStatus
 
     val groups = MutableStateFlow<List<GroupInfo>>(emptyList())
@@ -75,6 +78,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val updateMeta = MutableStateFlow(UpdateMeta())
     val mockSummary = MutableStateFlow("")
     val evidenceLog = MutableStateFlow<LogEntry?>(null)
+    val dailyLogs = MutableStateFlow<List<LogEntry>>(emptyList())
 
     private val ACCOUNT_PAGE_SIZE = 50
     private val ACCOUNT_MAX_PAGE = 500
@@ -91,6 +95,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             refreshGroups()
             refreshAccounts()
             refreshLogs()
+            // v1.1.0：先恢复每日批次（中断标记/清每日槽位 Profile），再按 lastAutomationMode 决定是否自动恢复领取
+            container.dailyScheduler.recoverOnLaunch()
+            // 每日快照变化时刷新每日日志（运行列表/步骤更新频繁，日志跟随步骤落库）
+            scope.launch {
+                dailySnapshot.collect { refreshDailyLogs() }
+            }
             // V1.012：领取成功/分组完成等调度事件变化后自动刷新分组成功数与已展开分组的账号列表
             scope.launch {
                 snapshot.collect { s ->
@@ -111,7 +121,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             // 启动恢复：autoResumeOnLaunch 且有进行中分组时自动进入运行/停滞
             val hasActive = runCatching { container.groupRepo.activeGroup() != null }.getOrDefault(false)
-            if (hasActive && config.value.autoResumeOnLaunch) {
+            if (hasActive && config.value.autoResumeOnLaunch && config.value.lastAutomationMode != AutomationModes.DAILY) {
                 // 先起本机 HTTP，避免 Mock 回环站点在首轮领取时连接被拒
                 container.ensureHttpServer()
             }
@@ -212,6 +222,51 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun refreshLogs() {
         logs.value = runCatching { container.logRepo.listRecent(200) }.getOrDefault(emptyList())
+        refreshDailyLogs()
+    }
+
+    suspend fun refreshDailyLogs() {
+        val all = runCatching { container.logRepo.listRecent(200) }.getOrDefault(emptyList())
+        dailyLogs.value = all.filter { it.dailyRunId != null || it.step.startsWith("DAILY") }
+    }
+
+    // ---------------- 每日任务（v1.1.0） ----------------
+
+    fun saveDailyConfig(dc: DailyConfig) = scope.launch {
+        val err = dc.validationError()
+        if (err != null) {
+            toast("每日配置校验失败：$err")
+            return@launch
+        }
+        val cur = container.configRepo.load()
+        container.configRepo.save(cur.copy(dailyConfig = dc))
+        config.value = container.configRepo.load()
+        container.refreshServerCaches()
+        toast("每日配置已保存（运行中修改仅影响后续批次或次日）")
+    }
+
+    fun startDaily() = scope.launch {
+        if (container.dailyScheduler.isRunning()) {
+            toast("每日任务正在运行")
+            return@launch
+        }
+        container.ensureHttpServer()
+        val r = container.dailyScheduler.start()
+        toast(if (r.ok) "每日任务已开始：串行执行，每个账号完成后立即下一个" else "开始失败：${r.message}")
+        refreshDailyLogs()
+    }
+
+    fun stopDaily() = scope.launch {
+        val r = container.dailyScheduler.stop()
+        toast(if (r.ok) "每日任务已停止：已清理每日槽位 Profile" else r.message)
+        refreshDailyLogs()
+    }
+
+    fun retryDailyFailed() = scope.launch {
+        container.ensureHttpServer()
+        val r = container.dailyScheduler.retryFailed()
+        toast(if (r.ok) "已开始重试失败账号（仅失败/部分成功账号）" else "重试失败：${r.message}")
+        refreshDailyLogs()
     }
 
     fun refreshAll() = scope.launch {
@@ -520,6 +575,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 用户点"立即更新"：空闲直接下载；运行/暂停/停滞 → 弹确认"先停止服务再更新" */
     fun requestUpdate(manifest: UpdateManifest) {
+        if (container.dailyScheduler.isRunning()) {
+            toast("每日任务运行中，请先停止每日任务再更新")
+            return
+        }
         val st = snapshot.value.state
         if (st == SchedulerState.RUNNING || st == SchedulerState.PAUSED || st == SchedulerState.STAGNATED) {
             update.value = update.value.copy(pendingConfirmStop = manifest)

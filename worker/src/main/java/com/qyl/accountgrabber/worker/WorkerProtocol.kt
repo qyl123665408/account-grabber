@@ -40,6 +40,13 @@ object WorkerProtocol {
     const val T_TAP_AT = "tapAt"
     const val T_CLICK_MODAL_CONFIRM = "clickModalConfirm"
     const val T_CLEAR_STORAGE_KEYS = "clearStorageKeys"
+    /** v1.1.0 每日任务窄能力 */
+    const val T_DAILY_BOOTSTRAP = "dailyBootstrapGuest"
+    const val T_DAILY_NAV = "dailyNavigate"
+    const val T_DAILY_QUERY = "dailyQuery"
+    const val T_DAILY_CLICK = "dailyClick"
+    const val T_DAILY_STORAGE = "dailyReadStorage"
+    const val T_DAILY_API = "dailyCallApi"
     const val T_SHUTDOWN = "shutdown"
 }
 
@@ -88,3 +95,26 @@ data class ClearStorageKeysPayload(
     val localStorageKeys: List<String> = emptyList(),
     val sessionStorageKeys: List<String> = emptyList(),
 )
+
+@Serializable
+data class DailyBootstrapPayload(val baseUrl: String)
+
+@Serializable
+data class DailyNavigatePayload(val route: String, val switchTab: Boolean = false)
+
+@Serializable
+data class DailyQueryPayload(val selector: String, val textEquals: String? = null, val nth: Int = 0)
+
+@Serializable
+data class DailyClickPayload(
+    val selector: String,
+    val textEquals: String? = null,
+    val nth: Int = 0,
+    val all: Boolean = false,
+)
+
+@Serializable
+data class DailyStoragePayload(val scope: String, val keys: List<String>)
+
+@Serializable
+data class DailyApiPayload(val endpoint: String, val dataJson: String = "{}")

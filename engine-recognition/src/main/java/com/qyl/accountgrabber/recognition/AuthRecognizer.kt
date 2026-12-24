@@ -659,13 +659,20 @@ object AuthRecognizer {
 
     fun isLoggedOut(snap: PageSnapshot, rules: Rules): Boolean {
         if (isLoggedIn(snap, rules)) return false
+        if (isLoggedOutStrong(snap, rules)) return true
+        // 兜底：退出登录消失 + 仍在带“我/我的”的页面 + 不再出现请登录/登录入口 → 视为已退出
+        if (findMeTab(snap) != null && findPageLogout(snap, rules) == null) return true
+        return false
+    }
+
+    /** 强未登录判据：页面本身明确处于未登录态（不含“无退出按钮 + 有我的 tab”弱兜底，避免非我的页误判） */
+    fun isLoggedOutStrong(snap: PageSnapshot, rules: Rules): Boolean {
+        if (isLoggedIn(snap, rules)) return false
         if (findPasswordInput(snap).ok) return true
         val page = AuthTexts.compact(snap.pageText + " " + snap.nodes.filter { it.visible && it.inViewport }.joinToString(" ") { textOf(it) })
         if (AuthTexts.LOGGED_OUT_HINTS.any { page.contains(AuthTexts.compact(it)) }) return true
         if (rules.logout.loggedOutMarkers.any { val c = AuthTexts.compact(it); c.isNotEmpty() && page.contains(c) }) return true
         if (findLoginEntry(snap) != null) return true
-        // 兜底：退出登录消失 + 仍在带“我/我的”的页面 + 不再出现请登录/登录入口 → 视为已退出
-        if (findMeTab(snap) != null && findPageLogout(snap, rules) == null) return true
         return false
     }
 }

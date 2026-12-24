@@ -87,6 +87,36 @@ class WebHost(private val registry: WebSessionRegistry) {
                 val res = registry.page(req.slot).clearStorageKeys(p.localStorageKeys, p.sessionStorageKeys)
                 ok(req, data = json.encodeToString(res))
             }
+            WorkerProtocol.T_DAILY_BOOTSTRAP -> {
+                val p = json.decodeFromString(DailyBootstrapPayload.serializer(), req.payload)
+                val res = registry.page(req.slot).bootstrapDailyGuest(p.baseUrl)
+                ok(req, data = json.encodeToString(res))
+            }
+            WorkerProtocol.T_DAILY_NAV -> {
+                val p = json.decodeFromString(DailyNavigatePayload.serializer(), req.payload)
+                val res = registry.page(req.slot).dailyNavigate(p.route, p.switchTab)
+                ok(req, data = json.encodeToString(res))
+            }
+            WorkerProtocol.T_DAILY_QUERY -> {
+                val p = json.decodeFromString(DailyQueryPayload.serializer(), req.payload)
+                val res = registry.page(req.slot).dailyQuery(p.selector, p.textEquals, p.nth)
+                ok(req, data = json.encodeToString(res))
+            }
+            WorkerProtocol.T_DAILY_CLICK -> {
+                val p = json.decodeFromString(DailyClickPayload.serializer(), req.payload)
+                val res = registry.page(req.slot).dailyClick(p.selector, p.textEquals, p.nth, p.all)
+                ok(req, data = json.encodeToString(res))
+            }
+            WorkerProtocol.T_DAILY_STORAGE -> {
+                val p = json.decodeFromString(DailyStoragePayload.serializer(), req.payload)
+                val res = registry.page(req.slot).dailyReadStorage(p.scope, p.keys)
+                ok(req, data = json.encodeToString(res))
+            }
+            WorkerProtocol.T_DAILY_API -> {
+                val p = json.decodeFromString(DailyApiPayload.serializer(), req.payload)
+                val res = registry.page(req.slot).dailyCallApi(p.endpoint, p.dataJson)
+                ok(req, data = json.encodeToString(res))
+            }
             WorkerProtocol.T_SHUTDOWN -> {
                 registry.clearAllPages()
                 ok(req)

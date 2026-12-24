@@ -132,6 +132,36 @@ interface ConfigDao {
 }
 
 @Dao
+interface DailyDao {
+    @Insert
+    suspend fun insertBatch(entity: DailyBatchEntity): Long
+
+    @Update
+    suspend fun updateBatch(entity: DailyBatchEntity)
+
+    @Query("SELECT * FROM daily_batches WHERE id = :id")
+    suspend fun getBatchById(id: Long): DailyBatchEntity?
+
+    @Query("SELECT * FROM daily_batches WHERE run_date = :runDate LIMIT 1")
+    suspend fun getBatchByDate(runDate: String): DailyBatchEntity?
+
+    @Query("SELECT * FROM daily_batches ORDER BY id DESC LIMIT 1")
+    suspend fun latestBatch(): DailyBatchEntity?
+
+    @Insert
+    suspend fun insertRun(entity: DailyRunEntity): Long
+
+    @Update
+    suspend fun updateRun(entity: DailyRunEntity)
+
+    @Query("SELECT * FROM daily_runs WHERE batch_id = :batchId AND account_id = :accountId LIMIT 1")
+    suspend fun getRun(batchId: Long, accountId: Long): DailyRunEntity?
+
+    @Query("SELECT * FROM daily_runs WHERE batch_id = :batchId ORDER BY id ASC")
+    suspend fun listRuns(batchId: Long): List<DailyRunEntity>
+}
+
+@Dao
 interface LogDao {
     @Insert
     suspend fun insert(entity: LogEntity): Long

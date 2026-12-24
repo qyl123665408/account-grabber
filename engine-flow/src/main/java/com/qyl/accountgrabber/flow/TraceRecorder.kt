@@ -27,6 +27,7 @@ class TraceRecorder(
         screenshotPath: String? = null,
         pageTextPath: String? = null,
         detailJson: String? = null,
+        dailyRunId: Long? = null,
     ): Long = logRepo.insert(
         LogEntry(
             time = time.now(),
@@ -40,6 +41,7 @@ class TraceRecorder(
             screenshotPath = screenshotPath,
             pageTextPath = pageTextPath,
             detailJson = detailJson,
+            dailyRunId = dailyRunId,
         )
     )
 

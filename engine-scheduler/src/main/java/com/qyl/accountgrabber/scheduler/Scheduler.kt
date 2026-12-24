@@ -69,6 +69,7 @@ class Scheduler(
     private val time: TimeSource = SystemTimeSource,
     private val versionName: String = "",
     private val versionCode: Long = 0,
+    private val gate: AutomationGate = AutomationGate(),
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val _snapshot = MutableStateFlow(SchedulerSnapshot(serverTime = time.now()))
@@ -99,6 +100,9 @@ class Scheduler(
         val state = _snapshot.value.state
         if (state == SchedulerState.RUNNING || state == SchedulerState.PAUSED || state == SchedulerState.STAGNATED) {
             return SchedulerOpResult(false, "调度已在运行、暂停或停滞中")
+        }
+        if (gate.isOtherActive(com.qyl.accountgrabber.model.AutomationModes.DAILY)) {
+            return SchedulerOpResult(false, "每日任务模式正在运行，请先停止每日任务再开始领取")
         }
         val cfg = configRepo.load()
         val errors = AppConfigValidator.validateForStart(cfg)
@@ -142,6 +146,15 @@ class Scheduler(
         if (group.status == GroupStatus.PAUSED) {
             groupRepo.setGroupStatus(group.id, GroupStatus.ACTIVE)
             group = groupRepo.getGroup(group.id) ?: group
+        }
+        if (!gate.tryAcquire(com.qyl.accountgrabber.model.AutomationModes.CLAIM)) {
+            return SchedulerOpResult(false, "每日任务模式正在运行，请先停止每日任务再开始领取")
+        }
+        val modeCfg = cfg.copy(lastAutomationMode = com.qyl.accountgrabber.model.AutomationModes.CLAIM)
+        config = modeCfg
+        try {
+            configRepo.save(modeCfg)
+        } catch (_: Throwable) {
         }
 
         registry.restore()
@@ -313,6 +326,7 @@ class Scheduler(
             serverTime = now,
         )
         trace.log(LogLevel.INFO, "SCHEDULER", "服务已停止：槽位会话已清理，Worker 已结束；分组与数据保留")
+        gate.release(com.qyl.accountgrabber.model.AutomationModes.CLAIM)
         SchedulerOpResult(true)
     }
 
@@ -324,6 +338,12 @@ class Scheduler(
             return SchedulerOpResult(false, "读取配置失败")
         }
         if (!cfg.autoResumeOnLaunch) return SchedulerOpResult(false, "未开启启动自动恢复")
+        if (cfg.lastAutomationMode == com.qyl.accountgrabber.model.AutomationModes.DAILY) {
+            return SchedulerOpResult(false, "上次自动化模式为每日任务，不自动恢复领取模式；请手动开始领取")
+        }
+        if (gate.isOtherActive(com.qyl.accountgrabber.model.AutomationModes.CLAIM)) {
+            return SchedulerOpResult(false, "每日任务正在运行，不自动恢复领取")
+        }
         val st = _snapshot.value.state
         if (st == SchedulerState.RUNNING || st == SchedulerState.PAUSED || st == SchedulerState.STAGNATED) {
             return SchedulerOpResult(false, "调度已处于活动状态")

@@ -6,6 +6,8 @@ import com.qyl.accountgrabber.data.db.AccountEntity
 import com.qyl.accountgrabber.data.db.AccountRow
 import com.qyl.accountgrabber.data.db.AppDatabase
 import com.qyl.accountgrabber.data.db.ConfigEntity
+import com.qyl.accountgrabber.data.db.DailyBatchEntity
+import com.qyl.accountgrabber.data.db.DailyRunEntity
 import com.qyl.accountgrabber.data.db.GroupEntity
 import com.qyl.accountgrabber.data.db.LogEntity
 import com.qyl.accountgrabber.data.db.TaskEntity
@@ -13,7 +15,15 @@ import com.qyl.accountgrabber.model.AccountInfo
 import com.qyl.accountgrabber.model.AccountRepository
 import com.qyl.accountgrabber.model.AccountStatus
 import com.qyl.accountgrabber.model.AppConfig
+import com.qyl.accountgrabber.model.AutomationModes
 import com.qyl.accountgrabber.model.ConfigRepository
+import com.qyl.accountgrabber.model.DailyBatchInfo
+import com.qyl.accountgrabber.model.DailyBatchStatus
+import com.qyl.accountgrabber.model.DailyConfig
+import com.qyl.accountgrabber.model.DailyRepository
+import com.qyl.accountgrabber.model.DailyRunInfo
+import com.qyl.accountgrabber.model.DailyRunStatus
+import com.qyl.accountgrabber.model.DailyScope
 import com.qyl.accountgrabber.model.GroupInfo
 import com.qyl.accountgrabber.model.GroupRepository
 import com.qyl.accountgrabber.model.GroupStatus
@@ -32,6 +42,8 @@ import com.qyl.accountgrabber.model.TaskRepository
 import com.qyl.accountgrabber.model.TaskState
 import com.qyl.accountgrabber.model.TimeSource
 import com.qyl.accountgrabber.model.UpdateMeta
+
+import kotlinx.serialization.json.Json
 
 class GroupRepositoryImpl(
     private val db: AppDatabase,
@@ -318,6 +330,7 @@ class LogRepositoryImpl(private val db: AppDatabase) : LogRepository {
         screenshotPath = e.screenshotPath,
         pageTextPath = e.pageTextPath,
         detailJson = e.detailJson,
+        dailyRunId = e.dailyRunId,
     )
 
     private fun toEntry(e: LogEntity) = LogEntry(
@@ -333,6 +346,7 @@ class LogRepositoryImpl(private val db: AppDatabase) : LogRepository {
         screenshotPath = e.screenshotPath,
         pageTextPath = e.pageTextPath,
         detailJson = e.detailJson,
+        dailyRunId = e.dailyRunId,
     )
 
     override suspend fun insert(entry: LogEntry): Long = db.logDao().insert(toEntity(entry))
@@ -349,6 +363,7 @@ class ConfigRepositoryImpl(
     private val db: AppDatabase,
     private val cipher: FieldCipher,
 ) : ConfigRepository {
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     private fun toConfig(e: ConfigEntity) = AppConfig(
         baseUrl = e.baseUrl,
@@ -390,6 +405,9 @@ class ConfigRepositoryImpl(
         updateCheckIntervalHours = e.updateCheckIntervalHours,
         updateCdnBaseUrl = e.updateCdnBaseUrl,
         updateManifestUrl = e.updateManifestUrl,
+        dailyConfig = runCatching { json.decodeFromString(DailyConfig.serializer(), e.dailyConfigJson) }
+            .getOrElse { DailyConfig() },
+        lastAutomationMode = e.lastAutomationMode.ifBlank { AutomationModes.CLAIM },
     )
 
     private fun toEntity(c: AppConfig, meta: UpdateMeta) = ConfigEntity(
@@ -435,6 +453,8 @@ class ConfigRepositoryImpl(
         updateSkippedVersionCode = meta.skippedVersionCode,
         updateCdnBaseUrl = c.updateCdnBaseUrl,
         updateManifestUrl = c.updateManifestUrl,
+        dailyConfigJson = json.encodeToString(DailyConfig.serializer(), c.dailyConfig),
+        lastAutomationMode = c.lastAutomationMode,
     )
 
     override suspend fun load(): AppConfig {
@@ -464,4 +484,93 @@ class ConfigRepositoryImpl(
         val e = db.configDao().get() ?: return
         db.configDao().upsert(e.copy(updateSkippedVersionCode = versionCode))
     }
+}
+
+/** v1.1.0：每日批次/账号结果仓库实现 */
+class DailyRepositoryImpl(private val db: AppDatabase) : DailyRepository {
+    private fun toBatch(e: DailyBatchEntity) = DailyBatchInfo(
+        id = e.id,
+        runDate = e.runDate,
+        status = runCatching { DailyBatchStatus.valueOf(e.status) }.getOrDefault(DailyBatchStatus.RUNNING),
+        scope = runCatching { DailyScope.valueOf(e.scope) }.getOrDefault(DailyScope.ALL),
+        groupIdsJson = e.groupIdsJson,
+        targetsJson = e.targetsJson,
+        configSnapshotJson = e.configSnapshotJson,
+        createdAt = e.createdAt,
+        startedAt = e.startedAt,
+        finishedAt = e.finishedAt,
+    )
+
+    private fun toBatchEntity(b: DailyBatchInfo) = DailyBatchEntity(
+        id = b.id,
+        runDate = b.runDate,
+        status = b.status.name,
+        scope = b.scope.name,
+        groupIdsJson = b.groupIdsJson,
+        targetsJson = b.targetsJson,
+        configSnapshotJson = b.configSnapshotJson,
+        createdAt = b.createdAt,
+        startedAt = b.startedAt,
+        finishedAt = b.finishedAt,
+    )
+
+    private fun toRun(e: DailyRunEntity) = DailyRunInfo(
+        id = e.id,
+        batchId = e.batchId,
+        accountId = e.accountId,
+        username = e.username,
+        groupId = e.groupId,
+        status = runCatching { DailyRunStatus.valueOf(e.status) }.getOrDefault(DailyRunStatus.PENDING),
+        shelfCount = e.shelfCount,
+        likeCount = e.likeCount,
+        readCount = e.readCount,
+        signInDone = e.signInDone,
+        claimDone = e.claimDone,
+        cleanupDone = e.cleanupDone,
+        logoutDone = e.logoutDone,
+        attemptCount = e.attemptCount,
+        lastStep = e.lastStep,
+        lastError = e.lastError,
+        sourceSlot = e.sourceSlot,
+        evidenceLogId = e.evidenceLogId,
+        startedAt = e.startedAt,
+        finishedAt = e.finishedAt,
+        createdAt = e.createdAt,
+        updatedAt = e.updatedAt,
+    )
+
+    private fun toRunEntity(r: DailyRunInfo) = DailyRunEntity(
+        id = r.id,
+        batchId = r.batchId,
+        accountId = r.accountId,
+        username = r.username,
+        groupId = r.groupId,
+        status = r.status.name,
+        shelfCount = r.shelfCount,
+        likeCount = r.likeCount,
+        readCount = r.readCount,
+        signInDone = r.signInDone,
+        claimDone = r.claimDone,
+        cleanupDone = r.cleanupDone,
+        logoutDone = r.logoutDone,
+        attemptCount = r.attemptCount,
+        lastStep = r.lastStep,
+        lastError = r.lastError,
+        sourceSlot = r.sourceSlot,
+        evidenceLogId = r.evidenceLogId,
+        startedAt = r.startedAt,
+        finishedAt = r.finishedAt,
+        createdAt = r.createdAt,
+        updatedAt = r.updatedAt,
+    )
+
+    override suspend fun getBatchById(id: Long): DailyBatchInfo? = db.dailyDao().getBatchById(id)?.let { toBatch(it) }
+    override suspend fun getBatchByDate(runDate: String): DailyBatchInfo? = db.dailyDao().getBatchByDate(runDate)?.let { toBatch(it) }
+    override suspend fun latestBatch(): DailyBatchInfo? = db.dailyDao().latestBatch()?.let { toBatch(it) }
+    override suspend fun createBatch(batch: DailyBatchInfo): Long = db.dailyDao().insertBatch(toBatchEntity(batch))
+    override suspend fun updateBatch(batch: DailyBatchInfo) = db.dailyDao().updateBatch(toBatchEntity(batch))
+    override suspend fun getRun(batchId: Long, accountId: Long): DailyRunInfo? = db.dailyDao().getRun(batchId, accountId)?.let { toRun(it) }
+    override suspend fun listRuns(batchId: Long): List<DailyRunInfo> = db.dailyDao().listRuns(batchId).map { toRun(it) }
+    override suspend fun insertRun(run: DailyRunInfo): Long = db.dailyDao().insertRun(toRunEntity(run))
+    override suspend fun updateRun(run: DailyRunInfo) = db.dailyDao().updateRun(toRunEntity(run))
 }

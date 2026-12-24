@@ -62,6 +62,8 @@ data class LogEntry(
     val screenshotPath: String? = null,
     val pageTextPath: String? = null,
     val detailJson: String? = null,
+    /** v1.1.0：每日任务日志关联到 daily_runs.id */
+    val dailyRunId: Long? = null,
 )
 
 /** 当前运行中的调度快照（供 UI / HTTP /status 使用） */

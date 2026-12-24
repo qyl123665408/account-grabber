@@ -52,6 +52,10 @@ data class AppConfig(
     val updateCheckIntervalHours: Int = 24,
     val updateCdnBaseUrl: String = "",
     val updateManifestUrl: String = "",
+    /** v1.1.0：每日任务配置（存 configs.daily_config_json） */
+    val dailyConfig: DailyConfig = DailyConfig(),
+    /** v1.1.0：上次自动化模式（claim/daily），供启动恢复互斥使用 */
+    val lastAutomationMode: String = AutomationModes.CLAIM,
 )
 
 /** 领取流程模式取值（计划书 1.02） */

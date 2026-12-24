@@ -167,4 +167,24 @@ interface PageGateway {
         localStorageKeys: List<String>,
         sessionStorageKeys: List<String>,
     ): StorageCleanupResult = StorageCleanupResult(ok = false, reason = "UNSUPPORTED")
+
+    // ---- v1.1.0 每日任务窄能力（默认假实现不支持，便于旧测试桩兼容） ----
+
+    /** 清 Profile 后通过同源启动页写 isGuest 并打开站点（不触发自动注册） */
+    suspend fun bootstrapDailyGuest(baseUrl: String): DailyBootstrapResult = DailyBootstrapResult(reason = "UNSUPPORTED")
+
+    /** uni.navigateTo / uni.switchTab（离开书架页必须用 navigateTo，不能用 goBack/switchTab 替代） */
+    suspend fun dailyNavigate(route: String, switchTab: Boolean = false): Boolean = false
+
+    /** 按 CSS 选择器查询页面（可带文本过滤与 nth），返回当前 URL 与命中信息 */
+    suspend fun dailyQuery(selector: String, textEquals: String? = null, nth: Int = 0): DailyDomResult = DailyDomResult(reason = "UNSUPPORTED")
+
+    /** 按 CSS 选择器 DOM click（可带文本过滤/nth 或点击全部），避免离屏/坐标点击差异 */
+    suspend fun dailyClick(selector: String, textEquals: String? = null, nth: Int = 0, all: Boolean = false): DailyDomResult = DailyDomResult(reason = "UNSUPPORTED")
+
+    /** 读取白名单 localStorage/sessionStorage 原始字符串值 */
+    suspend fun dailyReadStorage(scope: String, keys: List<String>): DailyStorageResult = DailyStorageResult(reason = "UNSUPPORTED")
+
+    /** 在当前页面上下文调用白名单 $httpRequest 端点（仅校验/兜底；领奖必须走 UI） */
+    suspend fun dailyCallApi(endpoint: String, dataJson: String): DailyApiResult = DailyApiResult(error = "UNSUPPORTED")
 }

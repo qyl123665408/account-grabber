@@ -113,6 +113,8 @@ data class ConfigEntity(
     @ColumnInfo(name = "update_skipped_version_code") val updateSkippedVersionCode: Int? = null,
     @ColumnInfo(name = "update_cdn_base_url") val updateCdnBaseUrl: String = "",
     @ColumnInfo(name = "update_manifest_url") val updateManifestUrl: String = "",
+    @ColumnInfo(name = "daily_config_json", defaultValue = "''") val dailyConfigJson: String = "",
+    @ColumnInfo(name = "last_automation_mode", defaultValue = "'claim'") val lastAutomationMode: String = "claim",
 )
 
 /** 日志表（5.1） */
@@ -137,6 +139,58 @@ data class LogEntity(
     @ColumnInfo(name = "screenshot_path") val screenshotPath: String? = null,
     @ColumnInfo(name = "page_text_path") val pageTextPath: String? = null,
     @ColumnInfo(name = "detail_json") val detailJson: String? = null,
+    @ColumnInfo(name = "daily_run_id") val dailyRunId: Long? = null,
+)
+
+/** v1.1.0 每日任务批次（按设备本地日期唯一） */
+@Entity(
+    tableName = "daily_batches",
+    indices = [Index(value = ["run_date"], unique = true)],
+)
+data class DailyBatchEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    @ColumnInfo(name = "run_date") val runDate: String,
+    val status: String,
+    val scope: String,
+    @ColumnInfo(name = "group_ids_json") val groupIdsJson: String,
+    @ColumnInfo(name = "targets_json") val targetsJson: String,
+    @ColumnInfo(name = "config_snapshot_json") val configSnapshotJson: String,
+    @ColumnInfo(name = "created_at") val createdAt: Long,
+    @ColumnInfo(name = "started_at") val startedAt: Long,
+    @ColumnInfo(name = "finished_at") val finishedAt: Long? = null,
+)
+
+/** v1.1.0 每日任务账号结果（不建到 accounts 的外键，账号删除后历史保留） */
+@Entity(
+    tableName = "daily_runs",
+    indices = [
+        Index(value = ["batch_id", "account_id"], unique = true),
+        Index(value = ["account_id"]),
+    ],
+)
+data class DailyRunEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    @ColumnInfo(name = "batch_id") val batchId: Long,
+    @ColumnInfo(name = "account_id") val accountId: Long,
+    val username: String,
+    @ColumnInfo(name = "group_id") val groupId: Long,
+    val status: String,
+    @ColumnInfo(name = "shelf_count") val shelfCount: Int = 0,
+    @ColumnInfo(name = "like_count") val likeCount: Int = 0,
+    @ColumnInfo(name = "read_count") val readCount: Int = 0,
+    @ColumnInfo(name = "sign_in_done") val signInDone: Boolean = false,
+    @ColumnInfo(name = "claim_done") val claimDone: Boolean = false,
+    @ColumnInfo(name = "cleanup_done") val cleanupDone: Boolean = false,
+    @ColumnInfo(name = "logout_done") val logoutDone: Boolean = false,
+    @ColumnInfo(name = "attempt_count") val attemptCount: Int = 0,
+    @ColumnInfo(name = "last_step") val lastStep: String = "",
+    @ColumnInfo(name = "last_error") val lastError: String? = null,
+    @ColumnInfo(name = "source_slot") val sourceSlot: Int = 0,
+    @ColumnInfo(name = "evidence_log_id") val evidenceLogId: Long? = null,
+    @ColumnInfo(name = "started_at") val startedAt: Long? = null,
+    @ColumnInfo(name = "finished_at") val finishedAt: Long? = null,
+    @ColumnInfo(name = "created_at") val createdAt: Long,
+    @ColumnInfo(name = "updated_at") val updatedAt: Long,
 )
 
 /** 账号 + 分组名联查行 */

@@ -1,5 +1,9 @@
 package com.qyl.accountgrabber.scheduler
 
+import com.qyl.accountgrabber.model.DailyApiResult
+import com.qyl.accountgrabber.model.DailyBootstrapResult
+import com.qyl.accountgrabber.model.DailyDomResult
+import com.qyl.accountgrabber.model.DailyStorageResult
 import com.qyl.accountgrabber.model.FailureType
 import com.qyl.accountgrabber.model.LoadResult
 import com.qyl.accountgrabber.model.ModalConfirmResult
@@ -10,6 +14,12 @@ import com.qyl.accountgrabber.model.TapResult
 import com.qyl.accountgrabber.model.WaitResult
 import com.qyl.accountgrabber.model.WorkerCapabilities
 import com.qyl.accountgrabber.worker.ClearStorageKeysPayload
+import com.qyl.accountgrabber.worker.DailyApiPayload
+import com.qyl.accountgrabber.worker.DailyBootstrapPayload
+import com.qyl.accountgrabber.worker.DailyClickPayload
+import com.qyl.accountgrabber.worker.DailyNavigatePayload
+import com.qyl.accountgrabber.worker.DailyQueryPayload
+import com.qyl.accountgrabber.worker.DailyStoragePayload
 import com.qyl.accountgrabber.worker.DialogPolicyPayload
 import com.qyl.accountgrabber.worker.LoadPayload
 import com.qyl.accountgrabber.worker.ScrollNodePayload
@@ -163,6 +173,80 @@ class RemotePageGateway(
             json.decodeFromString(StorageCleanupResult.serializer(), resp.data ?: "{}")
         } catch (t: Throwable) {
             StorageCleanupResult(ok = false, reason = "BAD_RESPONSE:${t.message ?: ""}".take(120))
+        }
+    }
+
+    override suspend fun bootstrapDailyGuest(baseUrl: String): DailyBootstrapResult {
+        val resp = callSoft(
+            WorkerProtocol.T_DAILY_BOOTSTRAP,
+            json.encodeToString(DailyBootstrapPayload(baseUrl)),
+            38000,
+        ) ?: return DailyBootstrapResult(reason = "WORKER_ERROR")
+        return try {
+            json.decodeFromString(DailyBootstrapResult.serializer(), resp.data ?: "{}")
+        } catch (t: Throwable) {
+            DailyBootstrapResult(reason = "BAD_RESPONSE:${t.message ?: ""}".take(120))
+        }
+    }
+
+    override suspend fun dailyNavigate(route: String, switchTab: Boolean): Boolean {
+        val resp = callSoft(
+            WorkerProtocol.T_DAILY_NAV,
+            json.encodeToString(DailyNavigatePayload(route, switchTab)),
+            8000,
+        ) ?: return false
+        return resp.data == "true"
+    }
+
+    override suspend fun dailyQuery(selector: String, textEquals: String?, nth: Int): DailyDomResult {
+        val resp = callSoft(
+            WorkerProtocol.T_DAILY_QUERY,
+            json.encodeToString(DailyQueryPayload(selector, textEquals, nth)),
+            8000,
+        ) ?: return DailyDomResult(reason = "WORKER_ERROR")
+        return try {
+            json.decodeFromString(DailyDomResult.serializer(), resp.data ?: "{}")
+        } catch (t: Throwable) {
+            DailyDomResult(reason = "BAD_RESPONSE:${t.message ?: ""}".take(120))
+        }
+    }
+
+    override suspend fun dailyClick(selector: String, textEquals: String?, nth: Int, all: Boolean): DailyDomResult {
+        val resp = callSoft(
+            WorkerProtocol.T_DAILY_CLICK,
+            json.encodeToString(DailyClickPayload(selector, textEquals, nth, all)),
+            8000,
+        ) ?: return DailyDomResult(reason = "WORKER_ERROR")
+        return try {
+            json.decodeFromString(DailyDomResult.serializer(), resp.data ?: "{}")
+        } catch (t: Throwable) {
+            DailyDomResult(reason = "BAD_RESPONSE:${t.message ?: ""}".take(120))
+        }
+    }
+
+    override suspend fun dailyReadStorage(scope: String, keys: List<String>): DailyStorageResult {
+        val resp = callSoft(
+            WorkerProtocol.T_DAILY_STORAGE,
+            json.encodeToString(DailyStoragePayload(scope, keys)),
+            9000,
+        ) ?: return DailyStorageResult(reason = "WORKER_ERROR")
+        return try {
+            json.decodeFromString(DailyStorageResult.serializer(), resp.data ?: "{}")
+        } catch (t: Throwable) {
+            DailyStorageResult(reason = "BAD_RESPONSE:${t.message ?: ""}".take(120))
+        }
+    }
+
+    override suspend fun dailyCallApi(endpoint: String, dataJson: String): DailyApiResult {
+        val resp = callSoft(
+            WorkerProtocol.T_DAILY_API,
+            json.encodeToString(DailyApiPayload(endpoint, dataJson)),
+            18000,
+        ) ?: return DailyApiResult(error = "WORKER_ERROR")
+        return try {
+            json.decodeFromString(DailyApiResult.serializer(), resp.data ?: "{}")
+        } catch (t: Throwable) {
+            DailyApiResult(error = "BAD_RESPONSE:${t.message ?: ""}".take(120))
         }
     }
 

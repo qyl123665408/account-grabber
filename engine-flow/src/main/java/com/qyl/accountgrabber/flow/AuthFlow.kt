@@ -305,8 +305,9 @@ class AuthFlow(
                     pause(pollMs)
                     continue
                 }
-                // 1) 已确认未登录
-                if (AuthRecognizer.isLoggedOut(snap, rules)) {
+                // 1) 已确认未登录：循环入口只认强未登录判据，避免在“详情页/书架页无退出按钮但带我的 tab”时
+                //    被弱兜底误判为已退出（v1.1.0 每日任务从详情页进入退出流程）；点击退出后的 waitFor 仍保留弱兜底
+                if (AuthRecognizer.isLoggedOutStrong(snap, rules)) {
                     log("CLAIM_LOGOUT", "已确认退出登录成功（进入未登录态）")
                     return true
                 }

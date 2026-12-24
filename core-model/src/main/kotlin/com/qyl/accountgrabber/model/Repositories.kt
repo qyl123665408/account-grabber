@@ -120,6 +120,19 @@ interface LogRepository {
     suspend fun get(id: Long): LogEntry?
 }
 
+/** v1.1.0：每日任务批次/账号结果仓库（独立于 accounts/groups，不建外键） */
+interface DailyRepository {
+    suspend fun getBatchById(id: Long): DailyBatchInfo?
+    suspend fun getBatchByDate(runDate: String): DailyBatchInfo?
+    suspend fun latestBatch(): DailyBatchInfo?
+    suspend fun createBatch(batch: DailyBatchInfo): Long
+    suspend fun updateBatch(batch: DailyBatchInfo)
+    suspend fun getRun(batchId: Long, accountId: Long): DailyRunInfo?
+    suspend fun listRuns(batchId: Long): List<DailyRunInfo>
+    suspend fun insertRun(run: DailyRunInfo): Long
+    suspend fun updateRun(run: DailyRunInfo)
+}
+
 interface ConfigRepository {
     suspend fun load(): AppConfig
     suspend fun save(config: AppConfig)

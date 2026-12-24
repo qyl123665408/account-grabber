@@ -14,6 +14,45 @@ data class Rules(
     val logout: LogoutRules = LogoutRules(),
     /** 计划书 1.02：注册成功自动登录弹窗领取流程（与旧表单登录流程并存，由 config.claimFlowMode 切换） */
     val claim: ClaimRules = ClaimRules(),
+    /** addfunction1.0：任务中心每日任务站点选择器/路由/存储/API 配置 */
+    val daily: DailyRules = DailyRules(),
+)
+
+@Serializable
+data class DailyRules(
+    val homeRoute: String = "/pages/index/index",
+    val infoRoute: String = "/pages/comic/info",
+    val contentRoute: String = "/pages/comic/content",
+    val taskRoute: String = "/pages/extents/task",
+    val myRoute: String = "/pages/my/index",
+    val cardSelector: String = ".mh-item",
+    val shelfBtnSelector: String = ".m-btn",
+    val likeBtnSelector: String = ".v-btn",
+    val likeDoneSelector: String = ".v-btn-dis",
+    val readBtnSelector: String = ".m-btn2",
+    val taskRowSelector: String = ".t-m-list-view-item",
+    val rewardBtnSelector: String = ".l-v-i-r-btn-give",
+    val signDoneSelector: String = ".b-mask",
+    val shelfMenuSelector: String = ".m-c-menu",
+    val shelfDeleteSelector: String = ".close-btn",
+    val taskNoRead: Int = 2,
+    val taskNoLike: Int = 4,
+    val taskNoShelf: Int = 6,
+    val taskNoWatch: Int = 1,
+    val localTaskProgressKey: String = "task1",
+    val localTaskConfigKey: String = "taskConfig",
+    val localFavKey: String = "favList",
+    val localPraiseKey: String = "praiseList",
+    val localUserInfoKey: String = "userInfo",
+    val localMemberSessionKey: String = "memberSession",
+    val localGuestKey: String = "isGuest",
+    val sessionAnnouncementKey: String = "announcement:home",
+    val apiUserInfo: String = "user/getUserInfo",
+    val apiTaskList: String = "user/getTaskList",
+    val apiCheckSign: String = "user/checkSign",
+    val apiUpdateFav: String = "user/updateUserFav",
+    val storageKeyLocal: String = "local",
+    val storageKeySession: String = "session",
 )
 
 /** 计划书 1.02 领取流程规则块 */

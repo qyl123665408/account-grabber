@@ -23,6 +23,10 @@ import android.webkit.WebViewClient
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.qyl.accountgrabber.model.DailyApiResult
+import com.qyl.accountgrabber.model.DailyBootstrapResult
+import com.qyl.accountgrabber.model.DailyDomResult
+import com.qyl.accountgrabber.model.DailyStorageResult
 import com.qyl.accountgrabber.model.DialogAutoConfirm
 import com.qyl.accountgrabber.model.LoadResult
 import com.qyl.accountgrabber.model.ModalConfirmResult
@@ -324,6 +328,136 @@ class WebPage(
                 reason = "PARSE_ERROR:${t.message ?: ""}".take(120),
             )
         }
+    }
+
+    // ---- v1.1.0 每日任务窄能力 ----
+
+    /** 清 Profile 后用同源 bootstrap 文档写 isGuest 等固定键，再打开站点；打开后回读校验没有自动生成 userInfo */
+    suspend fun bootstrapDailyGuest(baseUrl: String): DailyBootstrapResult {
+        val origin = originOf(baseUrl)
+        if (origin.isEmpty()) return DailyBootstrapResult(reason = "BAD_BASE_URL")
+        val baseDeferred = CompletableDeferred<LoadResult>()
+        loadDeferred = baseDeferred
+        lastUrl = origin
+        lastTitle = ""
+        try {
+            withContext(Dispatchers.Main.immediate) {
+                webView.stopLoading()
+                webView.loadDataWithBaseURL(origin, DailyBridgeScripts.bootstrapHtml(), "text/html", "utf-8", null)
+            }
+        } catch (t: Throwable) {
+            loadDeferred = null
+            return DailyBootstrapResult(reason = "BOOTSTRAP_LOAD_EX:${t.message ?: t.javaClass.simpleName}".take(160))
+        }
+        try {
+            withTimeoutOrNull(7000) { baseDeferred.await() }
+        } finally {
+            loadDeferred = null
+        }
+        val before = readStorageRaw("local", listOf("isGuest", "userInfo"))
+        val beforeMap = before.second
+        if (!before.first) return DailyBootstrapResult(reason = "BOOTSTRAP_STORAGE_UNREADABLE:${before.third}".take(160))
+        val guestBefore = beforeMap["isGuest"] == null
+        if (guestBefore) return DailyBootstrapResult(reason = "GUEST_FLAG_NOT_SET")
+        val loadRes = load(baseUrl, 20000)
+        if (!loadRes.ok) return DailyBootstrapResult(ok = false, finalUrl = loadRes.finalUrl, reason = "LOAD_FAILED:${loadRes.error ?: loadRes.httpError ?: ""}".take(160))
+        val after = readStorageRaw("local", listOf("isGuest", "userInfo"))
+        val map = after.second
+        val hasGuest = !map["isGuest"].isNullOrBlank()
+        val hasUser = !map["userInfo"].isNullOrBlank()
+        return DailyBootstrapResult(
+            ok = hasGuest && !hasUser,
+            finalUrl = loadRes.finalUrl,
+            hasGuestFlag = hasGuest,
+            hasUserInfo = hasUser,
+            reason = when {
+                !hasGuest -> "GUEST_FLAG_LOST_AFTER_LOAD"
+                hasUser -> "AUTO_REGISTERED_USERINFO_PRESENT"
+                else -> ""
+            },
+        )
+    }
+
+    suspend fun dailyNavigate(route: String, switchTab: Boolean): Boolean =
+        evaluateJsString(DailyBridgeScripts.navigateScript(route, switchTab), 4000) == "NAV_OK"
+
+    suspend fun dailyQuery(selector: String, textEquals: String?, nth: Int): DailyDomResult {
+        val raw = evaluateJsString(DailyBridgeScripts.queryScript(selector, textEquals, nth), 5000)
+            ?: return DailyDomResult(reason = "JS_NO_RESULT")
+        return try {
+            json.decodeFromString(DailyDomResult.serializer(), raw)
+        } catch (t: Throwable) {
+            DailyDomResult(reason = "PARSE_ERROR:${t.message ?: ""}".take(120))
+        }
+    }
+
+    suspend fun dailyClick(selector: String, textEquals: String?, nth: Int, all: Boolean): DailyDomResult {
+        val raw = evaluateJsString(DailyBridgeScripts.clickScript(selector, textEquals, nth, all), 5000)
+            ?: return DailyDomResult(reason = "JS_NO_RESULT")
+        return try {
+            json.decodeFromString(DailyDomResult.serializer(), raw)
+        } catch (t: Throwable) {
+            DailyDomResult(reason = "PARSE_ERROR:${t.message ?: ""}".take(120))
+        }
+    }
+
+    private suspend fun readStorageRaw(scope: String, keys: List<String>): Triple<Boolean, Map<String, String?>, String> {
+        val raw = evaluateJsString(DailyBridgeScripts.readStorageScript(scope, keys), 4000)
+            ?: return Triple(false, emptyMap(), "JS_NO_RESULT")
+        return try {
+            val res = json.decodeFromString(DailyStorageResult.serializer(), raw)
+            if (!res.ok) return Triple(false, emptyMap(), res.reason)
+            val obj = json.parseToJsonElement(res.json).jsonObject
+            val map = obj.mapValues { (_, v) -> if (v is kotlinx.serialization.json.JsonNull) null else v.jsonPrimitive.contentOrNull }
+            Triple(true, map, "")
+        } catch (t: Throwable) {
+            Triple(false, emptyMap(), "PARSE_ERROR:${t.message ?: ""}".take(120))
+        }
+    }
+
+    suspend fun dailyReadStorage(scope: String, keys: List<String>): DailyStorageResult {
+        val (ok, map, reason) = readStorageRaw(scope, keys)
+        if (!ok) return DailyStorageResult(ok = false, reason = reason)
+        val out = buildString {
+            append("{")
+            map.entries.forEachIndexed { i, (k, v) ->
+                if (i > 0) append(",")
+                append(DomScripts.jsonStringLiteral(k)).append(":")
+                append(if (v == null) "null" else DomScripts.jsonStringLiteral(v))
+            }
+            append("}")
+        }
+        return DailyStorageResult(ok = true, json = out)
+    }
+
+    suspend fun dailyCallApi(endpoint: String, dataJson: String): DailyApiResult {
+        val kick = evaluateJsString(DailyBridgeScripts.apiKickoffScript(endpoint, dataJson), 5000)
+        if (kick != "STARTED" && kick != "DONE") {
+            return DailyApiResult(ok = false, error = kick ?: "JS_NO_RESULT")
+        }
+        val deadline = SystemClock.elapsedRealtime() + 10000
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val poll = evaluateJsString(DailyBridgeScripts.apiPollScript(), 3000)
+            if (!poll.isNullOrEmpty() && poll != "PENDING") {
+                return try {
+                    json.decodeFromString(DailyApiResult.serializer(), poll)
+                } catch (t: Throwable) {
+                    DailyApiResult(ok = false, error = "PARSE_ERROR:${t.message ?: ""}".take(120))
+                }
+            }
+            delay(150)
+        }
+        return DailyApiResult(ok = false, error = "API_TIMEOUT")
+    }
+
+    private fun originOf(url: String): String = try {
+        val u = java.net.URI(url.trim())
+        val scheme = u.scheme ?: return ""
+        val host = u.host ?: return ""
+        val port = if (u.port > 0) ":${u.port}" else ""
+        "$scheme://$host$port/"
+    } catch (_: Throwable) {
+        ""
     }
 
     /** 按 CSS 坐标点击（OCR 兜底点弹窗图标小叉用） */

@@ -8,10 +8,12 @@ import com.qyl.accountgrabber.data.db.AppDatabase
 import com.qyl.accountgrabber.data.evidence.EvidenceStore
 import com.qyl.accountgrabber.data.repo.AccountRepositoryImpl
 import com.qyl.accountgrabber.data.repo.ConfigRepositoryImpl
+import com.qyl.accountgrabber.data.repo.DailyRepositoryImpl
 import com.qyl.accountgrabber.data.repo.GroupRepositoryImpl
 import com.qyl.accountgrabber.data.repo.LogRepositoryImpl
 import com.qyl.accountgrabber.data.repo.TaskRepositoryImpl
 import com.qyl.accountgrabber.flow.ClaimFlow
+import com.qyl.accountgrabber.flow.DailyFlow
 import com.qyl.accountgrabber.flow.EvidenceFiles
 import com.qyl.accountgrabber.flow.EvidenceWriter
 import com.qyl.accountgrabber.flow.TraceRecorder
@@ -20,6 +22,8 @@ import com.qyl.accountgrabber.model.AppVersionInfo
 import com.qyl.accountgrabber.model.SystemTimeSource
 import com.qyl.accountgrabber.recognition.DomTextRecognizer
 import com.qyl.accountgrabber.recognition.OcrRecognizer
+import com.qyl.accountgrabber.scheduler.AutomationGate
+import com.qyl.accountgrabber.scheduler.DailyScheduler
 import com.qyl.accountgrabber.scheduler.Scheduler
 import com.qyl.accountgrabber.scheduler.WorkerConnection
 import com.qyl.accountgrabber.server.ApiServer
@@ -44,6 +48,8 @@ class AppContainer(val app: Application) {
     val taskRepo by lazy { TaskRepositoryImpl(db) }
     val logRepo by lazy { LogRepositoryImpl(db) }
     val configRepo by lazy { ConfigRepositoryImpl(db, cipher) }
+    val dailyRepo by lazy { DailyRepositoryImpl(db) }
+    val automationGate by lazy { AutomationGate() }
     val rulesStore by lazy { RulesStore(File(app.filesDir, "rules.json")) }
     val evidenceStore by lazy { EvidenceStore(app.filesDir) }
     val ocrRecognizer: OcrRecognizer by lazy { OcrRecognizer() }
@@ -93,6 +99,22 @@ class AppContainer(val app: Application) {
             time = time,
             versionName = versionInfo.versionName,
             versionCode = versionInfo.versionCode,
+            gate = automationGate,
+        )
+    }
+
+    val dailyScheduler: DailyScheduler by lazy {
+        DailyScheduler(
+            context = app,
+            accountRepo = accountRepo,
+            dailyRepo = dailyRepo,
+            configRepo = configRepo,
+            trace = traceRecorder,
+            connection = connection,
+            gate = automationGate,
+            rulesProvider = { rulesStore.load() },
+            flowFactory = { gateway -> DailyFlow(gateway, traceRecorder, time) },
+            time = time,
         )
     }
 
