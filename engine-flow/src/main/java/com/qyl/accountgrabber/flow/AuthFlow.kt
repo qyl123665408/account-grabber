@@ -287,6 +287,7 @@ class AuthFlow(
         val scrollAttempts = mutableMapOf<String, Int>()
         val nodeScrollAttempts = mutableMapOf<String, Int>()
         val domClickAttempts = mutableMapOf<String, Int>()
+        val confirmClickAttempts = mutableMapOf<String, Int>()
         val meClickedSigs = mutableSetOf<String>()
         var backCount = 0
         var policySet = false
@@ -301,27 +302,57 @@ class AuthFlow(
                     pause(pollMs)
                     continue
                 }
-                if (time.now() >= deadline) {
-                    throw AuthException(
-                        "未找到页面级「退出登录」入口（已尝试我的页滚动与子页回退，不点更换帐号）" +
-                            "page=${snap.title} url=${snap.finalUrl}${logoutDiag(snap, rules)}"
-                    )
-                }
                 // 1) 已确认未登录
                 if (AuthRecognizer.isLoggedOut(snap, rules)) {
                     log("CLAIM_LOGOUT", "已确认退出登录成功（进入未登录态）")
                     return true
                 }
-                // 2) DOM 弹层确认按钮（仅当弹层出现）
-                if (snap.nodes.any { it.inDialog }) {
-                    val confirmNode = AuthRecognizer.dialogConfirmButton(snap, rules).node
-                    if (confirmNode != null) {
-                        log("CLAIM_LOGOUT", "点击弹层确认：${AuthRecognizer.safeTextOf(confirmNode)}")
-                        tap(confirmNode.id)
-                        if (waitFor(1500) { s -> AuthRecognizer.isLoggedOut(s, rules) } != null) return true
-                        continue
+                // 2) 退出确认弹层优先于 deadline 检查：真实站点点击「退出登录」后出现
+                //    「退出当前帐户？ 取消 确定」uni.showModal 遮罩；即使弹层在截止前一刻才出现也要点确认。
+                //    V1.10：兼容 uni.showModal 节点未被 inDialog 标记的情况（按整页确认语境 + 独立确认词兜底）。
+                val confirmPick = AuthRecognizer.dialogConfirmButton(snap, rules)
+                val confirmNode = confirmPick.node
+                if (confirmNode != null) {
+                    val key = "${signature(snap)}#${confirmNode.id}"
+                    val tries = confirmClickAttempts[key] ?: 0
+                    if (tries >= 2) {
+                        throw AuthException(
+                            "检测到退出确认弹层但连续两次点击确认无效（确认按钮=${AuthRecognizer.safeTextOf(confirmNode)}," +
+                                " id=${confirmNode.id}, inDialog=${confirmNode.inDialog}, reason=${confirmPick.reason}, " +
+                                "page=${snap.title} url=${snap.finalUrl}）"
+                        )
                     }
-                    // 非确认框浮层（如历史回退后注册成功弹窗重新显示）会遮住退出按钮：先点小叉关闭
+                    confirmClickAttempts[key] = tries + 1
+                    lastLogoutClickAt = time.now()
+                    log(
+                        "CLAIM_LOGOUT",
+                        "检测到退出确认弹层（reason=${confirmPick.reason}, inDialog=${confirmNode.inDialog}），" +
+                            "点击确认：${AuthRecognizer.safeTextOf(confirmNode)}（第 ${tries + 1} 次${if (tries == 0) "" else "，DOM click"}）",
+                    )
+                    if (tries == 0) {
+                        tap(confirmNode.id)
+                    } else {
+                        try {
+                            gateway.tapNode(confirmNode.id, fallbackClick = true)
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    val after = waitFor(1800) { s ->
+                        AuthRecognizer.isLoggedOut(s, rules) ||
+                            AuthRecognizer.dialogConfirmButton(s, rules).node == null
+                    }
+                    if (after != null && AuthRecognizer.isLoggedOut(after, rules)) return true
+                    if (after != null && AuthRecognizer.dialogConfirmButton(after, rules).node == null) {
+                        // 确认框已关闭：给退出请求/页面跳转一点时间，避免立刻又重复点退出入口
+                        if (waitFor(2500) { s -> AuthRecognizer.isLoggedOut(s, rules) } != null) return true
+                        log("CLAIM_LOGOUT", "退出确认弹层已关闭，但页面仍未进入未登录态，继续复查")
+                    }
+                    continue
+                }
+                // 2b) 非确认框浮层（如历史回退后注册成功弹窗重新显示）会遮住退出按钮：先点小叉关闭
+                if (snap.nodes.any { it.inDialog }) {
                     val close = PopupRecognizer.closeCandidates(snap, rules).firstOrNull()
                     if (close != null) {
                         log("CLAIM_LOGOUT", "退出前关闭遮挡浮层：${close.strategy}(id=${close.node.id},score=${close.score})")
@@ -329,6 +360,12 @@ class AuthFlow(
                         waitFor(1500) { s -> s.nodes.none { it.inDialog } }
                         continue
                     }
+                }
+                if (time.now() >= deadline) {
+                    throw AuthException(
+                        "未找到页面级「退出登录」入口（已尝试我的页滚动与子页回退，不点更换帐号）" +
+                            "page=${snap.title} url=${snap.finalUrl}${logoutDiag(snap, rules)}"
+                    )
                 }
                 // 3) 页面级“退出登录”入口（白名单，不点“更换帐号”）
                 val pageLogout = AuthRecognizer.findPageLogout(snap, rules)
@@ -555,6 +592,9 @@ class AuthFlow(
             }
             if (hits.isEmpty()) append(" 文本含退出=${snap.pageText.contains("退出")}")
             append(" 可滚动目标=${target?.id ?: -1}")
+            val confirm = AuthRecognizer.dialogConfirmButton(snap, rules)
+            append(" 确认按钮=${confirm.node?.let { "${it.id}:${AuthTexts.compact(AuthRecognizer.safeTextOf(it))}:dlg=${it.inDialog}" } ?: "未识别(${confirm.reason})"}")
+            if (snap.pageText.contains("退出当前帐") || snap.pageText.contains("退出当前账")) append(" 页面含退出确认弹层文案")
         }
     }
 

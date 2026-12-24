@@ -272,6 +272,39 @@ class AuthRecognitionTest {
     }
 
     @Test
+    fun `dialog confirm text fallback finds uni-modal ok button when nodes are not marked inDialog`() {
+        // 真实站点 uni.showModal 节点 inDialog=false，页面文本为「退出当前帐户？ 取消 确定」
+        val pageLogout = node(1, text = "退出登录", tag = "button", clickable = true, x = 80f, y = 1200f, w = 920f)
+        val title = node(2, text = "退出当前帐户？", x = 180f, y = 760f, w = 720f)
+        val cancel = node(3, text = "取消", tag = "div", className = "uni-modal__btn uni-modal__btn_default", clickable = false, x = 120f, y = 900f, w = 400f)
+        val okBtn = node(4, text = "确定", tag = "div", className = "uni-modal__btn uni-modal__btn_primary", clickable = false, x = 560f, y = 900f, w = 400f)
+        val s = PageSnapshot(
+            pageText = "提示 退出当前帐户？ 取消 确定 mock_user 退出登录 首页 我的",
+            nodes = listOf(pageLogout, title, cancel, okBtn),
+            finalUrl = "https://demo.example/user/index",
+            title = "帐号",
+        )
+        val pick = AuthRecognizer.dialogConfirmButton(s, rules)
+        assertTrue("应识别未标记 inDialog 的确定按钮", pick.ok)
+        assertEquals(4, pick.node!!.id)
+        assertEquals("OK_TEXT_MODAL", pick.reason)
+    }
+
+    @Test
+    fun `dialog confirm text fallback ignores unrelated cancel-ok modal`() {
+        val okBtn = node(4, text = "确定", tag = "div", clickable = false, x = 560f, y = 900f, w = 400f)
+        val s = PageSnapshot(
+            pageText = "发现新版本 是否立即更新？ 取消 确定",
+            nodes = listOf(okBtn),
+            finalUrl = "https://demo.example/me",
+            title = "我的",
+        )
+        val pick = AuthRecognizer.dialogConfirmButton(s, rules)
+        assertFalse(pick.ok)
+        assertEquals("DIALOG_NOT_LOGOUT_CONTEXT", pick.reason)
+    }
+
+    @Test
     fun `nav action picks settings on me page then switch account on settings page`() {
         val settingsEntry = node(1, text = "系统设置 ›", tag = "a", className = "cell", clickable = true, x = 0f, y = 360f, w = 1080f, h = 56f)
         val task = node(2, text = "任务中心 ›", className = "cell", x = 0f, y = 150f, w = 1080f, h = 56f)

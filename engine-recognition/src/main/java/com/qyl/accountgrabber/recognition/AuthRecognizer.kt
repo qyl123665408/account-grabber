@@ -450,18 +450,37 @@ object AuthRecognizer {
     fun dialogConfirmButton(snap: PageSnapshot, rules: Rules): AuthPick {
         // 弹层语境校验：弹层里必须出现“退出/切换/更换账号”等文案，避免误点更新提示等无关弹窗的“确定”
         val dialogText = AuthTexts.compact(snap.nodes.filter { it.inDialog }.joinToString(" ") { textOf(it) })
-        val contextOk = listOf("退出", "切换", "更换帐号", "更换账号").any { dialogText.contains(it) }
-        if (!contextOk) return AuthPick(null, "DIALOG_NOT_LOGOUT_CONTEXT")
+        val inDialogContextOk = listOf("退出", "切换", "更换帐号", "更换账号").any { dialogText.contains(it) }
+        // V1.10：真实站点 uni.showModal 的确认弹层偶发未被 inDialog 标记（遮罩 div.uni-mask 已盖住页面，
+        // 但 取消/确定 节点 inDialog=false），导致第二次点击退出按钮无响应直至超时。
+        // 当整页文本明确出现退出确认语境（如「退出当前帐户？ 取消 确定」）时，允许按弹层确认词兜底识别，
+        // 只接受独立确认词，且排除页面级「退出登录/退出帐号」等按钮，避免点到遮罩后面的原退出按钮。
+        if (!inDialogContextOk) {
+            val page = AuthTexts.compact(snap.pageText)
+            val explicitLogoutConfirm = listOf(
+                "退出当前帐户", "退出当前账号", "退出当前帐号", "退出此帐号", "退出此账号",
+                "确认退出", "确定退出", "是否退出", "退出登录吗", "退出登陆吗",
+            ).any { page.contains(it) }
+            val genericCancelOk = page.contains("退出") && page.contains("取消") &&
+                (page.contains("确定") || page.contains("确认"))
+            if (!explicitLogoutConfirm && !genericCancelOk) return AuthPick(null, "DIALOG_NOT_LOGOUT_CONTEXT")
+        }
+        val modalTextFallback = !inDialogContextOk
         val words = (AuthTexts.CONFIRM_WORDS + rules.logout.buttons).map { AuthTexts.compact(it) }.filter { it.isNotEmpty() }.distinct()
+        val fallbackConfirmWords = setOf("确定", "确认", "确认退出", "确定退出", "好的", "是")
         data class S(val n: PageNode, val rank: Int, val score: Int)
-        val scored = snap.nodes.filter { n ->
-            n.inDialog && n.visible && n.enabled && !n.clipped && !n.editable
-        }.mapNotNull { n ->
+        val scored = snap.nodes.mapNotNull { n ->
+            if (!n.visible || !n.enabled || n.clipped || n.editable) return@mapNotNull null
+            if (!n.inDialog && !modalTextFallback) return@mapNotNull null
             val raw = textOf(n)
             val t = AuthTexts.compact(raw)
             if (t.isEmpty() || t.length > 16) return@mapNotNull null
             if (AuthTexts.isForbidden(raw)) return@mapNotNull null
             if (t == "退出" || t == "注销") return@mapNotNull null
+            if (modalTextFallback && !n.inDialog) {
+                // 文本兜底只接受独立确认按钮词，拒绝页面上的「退出登录」等入口和弹层标题
+                if (t !in fallbackConfirmWords) return@mapNotNull null
+            }
             // 优先完全相等的确认词；否则取包含的最长/最靠前确认词
             var rank = -1
             for ((idx, w) in words.withIndex()) {
@@ -474,12 +493,13 @@ object AuthRecognizer {
             }
             if (rank < 0) return@mapNotNull null
             var sc = 0
+            if (n.inDialog) sc += 20
             if (isClickableLike(n)) sc += 10
             if (n.inViewport) sc += 5
             S(n, rank, sc)
         }.sortedWith(compareBy<S> { it.rank }.thenByDescending { it.score }.thenBy { it.n.rect.y }.thenBy { it.n.id })
         val top = scored.firstOrNull() ?: return AuthPick(null, "NO_DIALOG_CONFIRM")
-        return AuthPick(top.n, "OK", candidates = scored.size)
+        return AuthPick(top.n, if (top.n.inDialog) "OK" else "OK_TEXT_MODAL", candidates = scored.size)
     }
 
     // ---------- §6 验证码 / 滑块 / 协议 / 短信 ----------

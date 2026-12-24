@@ -588,6 +588,56 @@ class AuthFlowTest {
     }
 
     @Test
+    fun `logoutForClaim confirms logout modal even when uni-modal confirm button is not marked inDialog`() {
+        // V1.10 回归（真实失败证据）：点击退出登录后出现「退出当前帐户？ 取消 确定」uni.showModal 遮罩，
+        // 节点里确认按钮 inDialog=false，旧逻辑找不到确认按钮，反复点被 div.uni-mask 盖住的退出登录直到超时。
+        val time = FakeTime()
+        val meTop = snap(
+            listOf(
+                node(20, text = "mock_user_001", x = 40f, y = 120f),
+                node(21, text = "系统设置 ›", tag = "a", className = "cell", clickable = true, x = 0f, y = 600f, w = 1080f, h = 56f),
+                node(22, text = "退出登录", tag = "button", clickable = true, x = 80f, y = 1200f, w = 920f, h = 52f),
+                node(23, text = "我的", tag = "a", clickable = true, x = 900f, y = 1800f, w = 180f, h = 56f, inBar = true),
+            ),
+            pageText = "mock_user_001 密码 ****** 任务中心 系统设置 加入代理 退出登录 首页 我的",
+        ).copy(finalUrl = "https://demo.example/user/index", title = "帐号")
+        val confirmModal = snap(
+            listOf(
+                node(20, text = "mock_user_001", x = 40f, y = 120f),
+                node(21, text = "系统设置 ›", tag = "a", className = "cell", clickable = true, x = 0f, y = 600f, w = 1080f, h = 56f),
+                node(22, text = "退出登录", tag = "button", clickable = true, x = 80f, y = 1200f, w = 920f, h = 52f)
+                    .copy(obscured = true, obscuredBy = "div.uni-mask[pos=fixed,z=999,pe=auto,txt=]"),
+                node(23, text = "我的", tag = "a", clickable = true, x = 900f, y = 1800f, w = 180f, h = 56f, inBar = true),
+                node(30, text = "退出当前帐户？", x = 180f, y = 760f, w = 720f, h = 60f, inDialog = false),
+                node(31, text = "取消", tag = "div", className = "uni-modal__btn uni-modal__btn_default", clickable = false, x = 120f, y = 900f, w = 400f, h = 90f, inDialog = false),
+                node(32, text = "确定", tag = "div", className = "uni-modal__btn uni-modal__btn_primary", clickable = false, x = 560f, y = 900f, w = 400f, h = 90f, inDialog = false),
+            ),
+            pageText = "mock_user_001 密码 ****** 任务中心 系统设置 加入代理 退出登录 主题设置 首页 动漫 我的 提示 退出当前帐户？ 取消 确定",
+        ).copy(finalUrl = "https://demo.example/user/index", title = "帐号")
+        val loggedOut = snap(
+            listOf(
+                node(80, text = "请登录", x = 40f, y = 120f),
+                node(23, text = "我的", tag = "a", clickable = true, x = 900f, y = 1800f, w = 180f, h = 56f, inBar = true),
+            ),
+            pageText = "请登录 密码：请登录 我的",
+        ).copy(finalUrl = "https://demo.example/loggedout", title = "登录")
+
+        val gw = FakeGateway(meTop)
+        gw.onTap = { id ->
+            when (id) {
+                22 -> gw.snapshot = confirmModal
+                32 -> gw.snapshot = loggedOut
+            }
+        }
+        val flow = newFlow(gw, time)
+        val ok = kotlinx.coroutines.runBlocking { flow.logoutForClaim(timeoutMs = 9000, normalizeBeforeLogout = true) }
+        assertTrue("未标记 inDialog 的退出确认「确定」也必须点中并退出成功", ok)
+        assertEquals("应先点退出登录，再点确认弹层的确定；不能反复点遮罩后的退出入口", listOf(22, 32), gw.tapped)
+        assertTrue("不应把「取消」当确认", !gw.tapped.contains(31))
+        assertTrue("不应走被遮罩退出按钮的 DOM click 兜底", gw.fallbackTapped.isEmpty())
+    }
+
+    @Test
     fun `logoutForClaim times out without ever clicking switch account entry`() {
         val time = FakeTime()
         val stuck = snap(
