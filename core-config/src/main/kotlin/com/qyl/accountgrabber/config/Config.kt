@@ -37,8 +37,9 @@ object AppConfigValidator {
     /** 保存配置时的完整校验；返回空列表表示通过。 */
     fun validate(config: AppConfig): List<String> {
         val errors = mutableListOf<String>()
-        if (config.intervalMinSec < 60) errors.add("最短等待 intervalMinSec 必须 ≥ 60（1 分钟）")
-        if (config.intervalInitSec < config.intervalMinSec) errors.add("初始间隔 intervalInitSec 必须 ≥ 下限 intervalMinSec")
+        if (config.successDelaySec !in 0..86400) errors.add("成功后下一轮延迟 successDelaySec 必须在 0–86400（可以为 0，立即进入下一轮）")
+        if (config.intervalMinSec < 60) errors.add("异常/未分发最短等待 intervalMinSec 必须 ≥ 60（1 分钟）")
+        if (config.intervalInitSec < config.intervalMinSec) errors.add("异常/未分发初始间隔 intervalInitSec 必须 ≥ 下限 intervalMinSec")
         if (config.intervalStepSec < 1) errors.add("退避步长 intervalStepSec 必须 ≥ 1")
         if (config.concurrency !in 1..6) errors.add("并发数 concurrency 必须在 1–6")
         if (config.groupSize !in 1..500) errors.add("分组大小 groupSize 必须在 1–500")
@@ -138,6 +139,8 @@ object RuleValidator {
             if (el !is JsonObject) errors.add("logout 必须是对象") else {
                 validateStringList(el, "buttons", "logout.buttons", errors)
                 validateStringList(el, "loggedOutMarkers", "logout.loggedOutMarkers", errors)
+                validateStringList(el, "clearLocalStorageKeys", "logout.clearLocalStorageKeys", errors)
+                validateStringList(el, "clearSessionStorageKeys", "logout.clearSessionStorageKeys", errors)
             }
         } ?: errors.add("缺少 logout 节点")
 

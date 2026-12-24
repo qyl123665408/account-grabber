@@ -73,6 +73,7 @@ data class TaskEntity(
 data class ConfigEntity(
     @PrimaryKey val id: Int = 1,
     @ColumnInfo(name = "base_url") val baseUrl: String,
+    @ColumnInfo(name = "success_delay_sec", defaultValue = "0") val successDelaySec: Int = 0,
     @ColumnInfo(name = "interval_init_sec") val intervalInitSec: Int,
     @ColumnInfo(name = "interval_step_sec") val intervalStepSec: Int,
     @ColumnInfo(name = "interval_min_sec") val intervalMinSec: Int,

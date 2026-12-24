@@ -17,6 +17,7 @@ class ConfigValidationTest {
     @Test fun configJsonRoundTripUsesDefaultsAndIgnoresUnknown() {
         val decoded = AppConfigCodec.decode("""{"intervalInitSec": 300, "futureField": true}""")
         assertEquals(300, decoded.intervalInitSec)
+        assertEquals(0, decoded.successDelaySec)
         assertEquals(30, decoded.intervalStepSec)
         assertEquals(24, decoded.updateCheckIntervalHours)
         assertEquals("", decoded.updateCdnBaseUrl)
@@ -43,6 +44,10 @@ class ConfigValidationTest {
         assertTrue(errs.any { it.contains("分组大小") })
         assertTrue(errs.any { it.contains("重试") })
         assertTrue(AppConfig().copy(intervalMinSec = 30).let { AppConfigValidator.validate(it).any { e -> e.contains("最短等待") } })
+        assertTrue(AppConfigValidator.validate(AppConfig(successDelaySec = -1)).any { it.contains("成功后下一轮延迟") })
+        assertTrue(AppConfigValidator.validate(AppConfig(successDelaySec = 86401)).any { it.contains("成功后下一轮延迟") })
+        assertTrue(AppConfigValidator.validate(AppConfig(successDelaySec = 0)).isEmpty())
+        assertTrue(AppConfigValidator.validate(AppConfig(successDelaySec = 30)).isEmpty())
     }
 
     @Test fun baseUrlMustBeHttpAndNonEmptyToStart() {
@@ -75,7 +80,11 @@ class ConfigValidationTest {
         val rules = RulesCodec.decode(stripped)
         assertEquals("您已成功注册", rules.claim.popup.markers.first())
         assertEquals(listOf("new", "confirm"), rules.claim.changePasswordForm.passwordFieldRoles)
+        assertEquals(listOf("isGuest"), rules.logout.clearLocalStorageKeys)
+        assertEquals(listOf("announcement:home"), rules.logout.clearSessionStorageKeys)
         assertTrue(RulesCodec.encode(Rules()).contains("\"claim\""))
+        assertTrue(RulesCodec.encode(Rules()).contains("clearLocalStorageKeys"))
+        assertTrue(RulesCodec.encode(Rules()).contains("clearSessionStorageKeys"))
     }
 
     @Test fun defaultRulesJsonValidAndDecodable() {

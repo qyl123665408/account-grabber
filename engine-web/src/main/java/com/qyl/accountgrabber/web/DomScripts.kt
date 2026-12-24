@@ -605,6 +605,42 @@ object DomScripts {
 })()
 """.trimIndent()
 
+    /**
+     * V1.013：删除指定 localStorage / sessionStorage 键并逐个回读验证。
+     * 返回 JSON 字符串：{ok, stillLocal, stillSession, reason}；调用方解析成 StorageCleanupResult。
+     */
+    fun buildClearStorageScript(localStorageKeys: List<String>, sessionStorageKeys: List<String>): String {
+        fun jsArray(keys: List<String>): String =
+            keys.joinToString(",", "[", "]") { jsonStringLiteral(it) }
+        return """
+(function(){
+  var localKeys = ${jsArray(localStorageKeys)};
+  var sessionKeys = ${jsArray(sessionStorageKeys)};
+  var stillLocal = [];
+  var stillSession = [];
+  var errors = [];
+  function removeKeys(storage, name, keys, still) {
+    if (!keys || keys.length === 0) return;
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      try { storage.removeItem(k); } catch (e) { errors.push(name + '.remove:' + String(e)); }
+      try { if (storage.getItem(k) !== null) still.push(k); } catch (e) { errors.push(name + '.read:' + String(e)); still.push(k); }
+    }
+  }
+  try { removeKeys(localStorage, 'localStorage', localKeys, stillLocal); }
+  catch (e) { errors.push('localStorage:' + String(e)); for (var i = 0; i < localKeys.length; i++) stillLocal.push(localKeys[i]); }
+  try { removeKeys(sessionStorage, 'sessionStorage', sessionKeys, stillSession); }
+  catch (e) { errors.push('sessionStorage:' + String(e)); for (var j = 0; j < sessionKeys.length; j++) stillSession.push(sessionKeys[j]); }
+  return JSON.stringify({
+    ok: stillLocal.length === 0 && stillSession.length === 0 && errors.length === 0,
+    stillLocal: stillLocal,
+    stillSession: stillSession,
+    reason: errors.join(';')
+  });
+})()
+""".trimIndent()
+    }
+
     /** 把任意文本转成安全的 JS 字符串字面量（作为 buildTypeScript 的 jsonValueLiteral 参数） */
     fun jsonStringLiteral(value: String): String {
         val sb = StringBuilder("\"")

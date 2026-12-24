@@ -31,6 +31,9 @@ class RulesMigrationTest {
             assertFalse(loaded.logout.buttons.contains("注销"))
             assertTrue(loaded.logout.buttons.contains("退出登录"))
             assertTrue(loaded.logout.buttons.contains("退出当前账号"))
+            // V1.013：旧规则未带清理键时补默认白名单
+            assertEquals(listOf("isGuest"), loaded.logout.clearLocalStorageKeys)
+            assertEquals(listOf("announcement:home"), loaded.logout.clearSessionStorageKeys)
             // 迁移结果已写回文件，下次读取得到同样内容
             val reloaded = RulesStore(file).load()
             assertEquals(loaded, reloaded)

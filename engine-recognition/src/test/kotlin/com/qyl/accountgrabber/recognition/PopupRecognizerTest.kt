@@ -72,6 +72,29 @@ class PopupRecognizerTest {
     }
 
     @Test
+    fun `announcement dialog without real credentials is not distribution popup`() {
+        val nodes = listOf(
+            node(1, text = "歪歪漫画", inDialog = true, x = 150f, y = 540f, w = 760f),
+            node(2, text = "备用网址：yymh1627.com", inDialog = true, x = 150f, y = 600f, w = 760f),
+            node(3, text = "永久邮箱：service@example.com", inDialog = true, x = 150f, y = 650f, w = 760f),
+            node(4, text = "在线客服：请点击右下方【账号】-【在线客服】", inDialog = true, x = 150f, y = 700f, w = 760f),
+            node(5, text = "我已截图", tag = "button", clickable = true, inDialog = true, x = 180f, y = 780f, w = 700f, h = 52f),
+            node(6, text = "", tag = "span", role = "button", className = "popup-close", clickable = true, inDialog = true, x = 880f, y = 515f, w = 40f, h = 40f),
+        )
+        val snap = snap(
+            nodes,
+            pageText = "漫画 热门漫画 备用网址 永久邮箱 在线客服 请点击右下方【账号】-【在线客服】 请登录 密码：请登录 我已截图",
+        )
+        val info = PopupRecognizer.info(snap, Rules())
+        assertFalse("V1.013：公告框只有账号关键词/标题、没有真实账密值，不算分发弹窗", info.visible)
+        assertFalse(info.complete)
+        assertFalse(PopupRecognizer.isVisible(snap, Rules()))
+        val d = PopupRecognizer.extract(snap, Rules())
+        assertFalse(d.complete)
+        assertFalse("不得把公告客服文案当成账号值", d.anyFound)
+    }
+
+    @Test
     fun `popup with only account in dialog does not fall back to password outside dialog`() {
         val nodes = listOf(
             node(1, text = "您已成功注册！", inDialog = true, x = 150f, y = 540f),

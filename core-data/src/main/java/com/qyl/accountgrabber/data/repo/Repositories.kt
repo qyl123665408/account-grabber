@@ -296,6 +296,7 @@ class ConfigRepositoryImpl(
 
     private fun toConfig(e: ConfigEntity) = AppConfig(
         baseUrl = e.baseUrl,
+        successDelaySec = e.successDelaySec,
         intervalInitSec = e.intervalInitSec,
         intervalStepSec = e.intervalStepSec,
         intervalMinSec = e.intervalMinSec,
@@ -338,6 +339,7 @@ class ConfigRepositoryImpl(
     private fun toEntity(c: AppConfig, meta: UpdateMeta) = ConfigEntity(
         id = 1,
         baseUrl = c.baseUrl,
+        successDelaySec = c.successDelaySec,
         intervalInitSec = c.intervalInitSec,
         intervalStepSec = c.intervalStepSec,
         intervalMinSec = c.intervalMinSec,

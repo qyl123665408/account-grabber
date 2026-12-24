@@ -12,6 +12,8 @@ data class PopupInfo(
     val nodes: List<PageNode>,
     val text: String,
     val hasStrongMarker: Boolean,
+    /** V1.013：是否从弹窗文本识别出真实账号+初始密码值（公告框只有关键词不算分发） */
+    val complete: Boolean = false,
 )
 
 /** 弹窗关闭图标候选（含位置评分与策略） */
@@ -57,35 +59,35 @@ object PopupRecognizer {
         nodes.filter { !it.editable && it.text.isNotBlank() }
             .joinToString("\n") { it.text }
 
-    private fun hasAccountKey(text: String): Boolean =
-        containsAny(text, listOf("账号", "帐号", "用户名", "登录名"))
-
-    private fun hasPasswordKey(text: String): Boolean =
-        containsAny(text, listOf("密码"))
-
     fun info(snap: PageSnapshot, rules: Rules): PopupInfo {
         val inDialog = dialogNodes(snap)
         val dText = dialogText(inDialog)
         val strong = strongMarkers(rules)
         val text = dText.ifBlank { snap.pageText }
         val hasStrong = containsAny(text, strong)
-        val keysHit = hasAccountKey(text) && hasPasswordKey(text)
         val markerHit = containsAny(text, rules.claim.popup.markers)
+        val extracted = TextMatcher.extractByRegexes(
+            text,
+            rules.claim.popup.accountRegex,
+            rules.claim.popup.passwordRegex,
+            rules.normalize,
+        )
+        val complete = extracted.complete
+        // V1.013：分发成功必须以识别到真实账号+初始密码值为准。
+        // 公告框只有“账号/密码/客服”等关键词、没有真实账密值时不算分发弹窗，避免提前报 POPUP_EXTRACT_FAILED。
         val visible = if (inDialog.isNotEmpty()) {
-            hasStrong || keysHit || (markerHit && hasAccountKey(text))
+            complete && (hasStrong || markerHit)
         } else {
             // 没有 class/role 等弹窗容器标记时：整页出现强标记且能完整提取账密才视作弹窗
-            hasStrong && run {
-                val d = TextMatcher.extractByRegexes(
-                    snap.pageText,
-                    rules.claim.popup.accountRegex,
-                    rules.claim.popup.passwordRegex,
-                    rules.normalize,
-                )
-                d.complete
-            }
+            hasStrong && complete
         }
-        return PopupInfo(visible = visible, nodes = inDialog, text = text, hasStrongMarker = hasStrong)
+        return PopupInfo(
+            visible = visible,
+            nodes = inDialog,
+            text = text,
+            hasStrongMarker = hasStrong,
+            complete = complete,
+        )
     }
 
     fun isVisible(snap: PageSnapshot, rules: Rules): Boolean = info(snap, rules).visible
@@ -93,7 +95,8 @@ object PopupRecognizer {
     /** 严格限定弹窗范围提取账号与初始密码（页面没有弹窗时返回空，不解析整页残留文本） */
     fun extract(snap: PageSnapshot, rules: Rules): DistributionInfo {
         val info = info(snap, rules)
-        if (!info.visible) return DistributionInfo(hasMarker = info.hasStrongMarker)
+        // 无弹窗容器且未完整命中时，绝不解析整页残留文本
+        if (info.nodes.isEmpty() && !info.visible) return DistributionInfo(hasMarker = info.hasStrongMarker)
         val extracted = TextMatcher.extractByRegexes(
             info.text,
             rules.claim.popup.accountRegex,

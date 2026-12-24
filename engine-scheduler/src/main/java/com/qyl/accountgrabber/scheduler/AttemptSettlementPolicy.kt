@@ -19,8 +19,8 @@ internal data class AttemptSettlement(
 
 internal object AttemptSettlementPolicy {
     /**
-     * V1.09 关页/计时顺序：
-     * - 成功：直接关闭页面（不刷新/不重开），或按配置清理槽位会话；从完成时刻起等待 210 秒；
+     * V1.09 关页/计时顺序（V1.013 成功延迟默认 0）：
+     * - 成功：关闭页面（不刷新/不重开），或按配置清理槽位会话；从完成时刻按成功延迟进入下一轮（默认立即）；
      * - 未分发：只关闭页面（绝不清会话），从关页完成时刻按 180→150→…→60 递减；
      * - 其他失败：需要清会话则清会话，否则关闭页面；从完成时刻计算下一次。
      */
@@ -35,7 +35,7 @@ internal object AttemptSettlementPolicy {
     ): AttemptSettlement {
         if (outcome.result == ClaimResult.SUCCESS) {
             // V1.012：改密成功即账号成功。退出登录清理失败（needSessionReset）时先清槽位会话兜底；
-            // 清会话失败才关闭页面（保留 Profile/Cookie）；等待仍按成功 210 秒从清理/关页完成时刻起算。
+            // 清会话失败才关闭页面（保留 Profile/Cookie）；V1.013 成功延迟默认 0，从清理/关页完成时刻起算。
             val needResetOnSuccess = outcome.needSessionReset
             val clearOnEnd = cfg.clearSlotOnTaskEnd || needResetOnSuccess
             val cleared = if (clearOnEnd) {

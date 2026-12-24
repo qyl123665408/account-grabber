@@ -9,6 +9,9 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class AppConfig(
     val baseUrl: String = "",
+    /** V1.013：成功后下一轮延迟（秒，默认 0，实测清 isGuest 后可立即重新分发） */
+    val successDelaySec: Int = 0,
+    /** V1.013 起仅用于未分发/异常退避的初始等待（不再用于成功后等待） */
     val intervalInitSec: Int = 210,
     val intervalStepSec: Int = 30,
     val intervalMinSec: Int = 60,

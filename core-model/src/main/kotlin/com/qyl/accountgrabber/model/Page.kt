@@ -98,6 +98,15 @@ data class ModalConfirmResult(
     val reason: String = "",
 )
 
+/** V1.013：退出后清理站点存储键的结果（由 Worker 在页面 JS 中删除并回读验证） */
+@Serializable
+data class StorageCleanupResult(
+    val ok: Boolean = false,
+    val stillLocal: List<String> = emptyList(),
+    val stillSession: List<String> = emptyList(),
+    val reason: String = "",
+)
+
 @Serializable
 data class WorkerCapabilities(
     val pid: Int = 0,
@@ -152,4 +161,10 @@ interface PageGateway {
 
     /** DOM 级退出确认弹层兜底：在页面弹层容器内找主确认按钮并 DOM click（绕过 opacity/节点过滤）；默认不支持 */
     suspend fun clickModalConfirm(): ModalConfirmResult = ModalConfirmResult(reason = "UNSUPPORTED")
+
+    /** V1.013：删除指定 localStorage/sessionStorage 键并回读验证；默认假实现返回不支持 */
+    suspend fun clearStorageKeys(
+        localStorageKeys: List<String>,
+        sessionStorageKeys: List<String>,
+    ): StorageCleanupResult = StorageCleanupResult(ok = false, reason = "UNSUPPORTED")
 }

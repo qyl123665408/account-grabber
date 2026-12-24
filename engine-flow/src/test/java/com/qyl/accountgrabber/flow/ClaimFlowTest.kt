@@ -19,6 +19,7 @@ import com.qyl.accountgrabber.model.PageRect
 import com.qyl.accountgrabber.model.PageSnapshot
 import com.qyl.accountgrabber.model.Rules
 import com.qyl.accountgrabber.model.SaveSuccessResult
+import com.qyl.accountgrabber.model.StorageCleanupResult
 import com.qyl.accountgrabber.model.TapResult
 import com.qyl.accountgrabber.model.TaskRecord
 import com.qyl.accountgrabber.model.TaskState
@@ -53,6 +54,9 @@ class ClaimFlowTest {
         val tapAtCalls = mutableListOf<Triple<Float, Float, Float>>()
         val dialogModes = mutableListOf<String>()
         val softCalls = mutableListOf<String>()
+        val storageCleanups = mutableListOf<Pair<List<String>, List<String>>>()
+        var storageCleanupResult: StorageCleanupResult? = null
+        var snapshotAtStorageCleanup: PageSnapshot? = null
         var scrollResult = true
         var backResult = true
         var screenshotResult: String? = null
@@ -106,6 +110,14 @@ class ClaimFlowTest {
             tapAtCalls += Triple(x, y, viewportWidth)
             onTapAt(x, y, viewportWidth)
             return true
+        }
+        override suspend fun clearStorageKeys(
+            localStorageKeys: List<String>,
+            sessionStorageKeys: List<String>,
+        ): StorageCleanupResult {
+            snapshotAtStorageCleanup = snapshot
+            storageCleanups += localStorageKeys to sessionStorageKeys
+            return storageCleanupResult ?: StorageCleanupResult(ok = true)
         }
     }
 
@@ -277,6 +289,21 @@ class ClaimFlowTest {
         ) = PageSnapshot(
             pageText = pageText, nodes = nodes, finalUrl = url, title = title,
             viewportWidth = 1080f, viewportHeight = 1920f,
+        )
+
+        /** V1.013：真实站点退出后出现的无账号公告框（只有备用网址/邮箱/客服，含【账号】关键词） */
+        private fun announcementSnap(): PageSnapshot = snap(
+            listOf(
+                node(301, text = "歪歪漫画", inDialog = true, x = 160f, y = 540f, w = 760f, h = 40f),
+                node(302, text = "备用网址：yymh1627.com", inDialog = true, x = 160f, y = 600f, w = 760f, h = 36f),
+                node(303, text = "永久邮箱：service@example.com", inDialog = true, x = 160f, y = 650f, w = 760f, h = 36f),
+                node(304, text = "在线客服：请点击右下方【账号】-【在线客服】", inDialog = true, x = 160f, y = 700f, w = 760f, h = 36f),
+                node(305, text = "我已截图", tag = "button", clickable = true, inDialog = true, x = 180f, y = 780f, w = 700f, h = 52f),
+                node(306, text = "", tag = "span", role = "button", className = "popup-close", clickable = true, inDialog = true, x = 880f, y = 515f, w = 40f, h = 40f),
+            ),
+            "漫画 热门漫画 备用网址 永久邮箱 在线客服 请点击右下方【账号】-【在线客服】 请登录 密码：请登录 我已截图",
+            "http://mock.local/mock/popup/guest",
+            title = "漫画",
         )
 
         private fun popupSnap(
@@ -573,6 +600,106 @@ class ClaimFlowTest {
         assertEquals(ClaimResult.SUCCESS, out.result)
         assertTrue(h.gateway.tapped.contains(10))
         assertFalse(h.gateway.tapped.contains(7))
+    }
+
+    // ---------------- V1.013：退出后存储清理 / 公告框不误判 ----------------
+
+    @Test
+    fun `logout success clears isGuest and announcement marker only after logged-out state`() {
+        val h = Harness(loginPageSnap())
+        wirePopupSite(h)
+        val out = h.run()
+        assertEquals(ClaimResult.SUCCESS, out.result)
+        assertFalse(out.needSessionReset)
+        val cleanup = h.gateway.storageCleanups.single()
+        assertEquals("退出成功后只清 localStorage.isGuest", listOf("isGuest"), cleanup.first)
+        assertEquals("退出成功后清 sessionStorage.announcement:home", listOf("announcement:home"), cleanup.second)
+        assertEquals(
+            "必须在确认进入未登录页后才清理存储",
+            "http://mock.local/mock/popup/loggedout",
+            h.gateway.snapshotAtStorageCleanup?.finalUrl,
+        )
+        assertTrue(
+            "清理成功应写可见日志",
+            h.logs.entries.any {
+                it.step == "CLAIM_LOGOUT_CLEANUP" && it.level == LogLevel.INFO &&
+                    it.message.contains("退出后已清 isGuest / 公告会话标记")
+            },
+        )
+        val steps = h.logs.entries.map { it.step }
+        assertTrue(
+            "清理日志必须在退出登录之后、最终成功之前",
+            steps.lastIndexOf("CLAIM_LOGOUT_CLEANUP") > steps.indexOf("CLAIM_LOGOUT"),
+        )
+    }
+
+    @Test
+    fun `storage cleanup failure keeps saved success and requests session reset`() {
+        val h = Harness(loginPageSnap())
+        wirePopupSite(h)
+        h.gateway.storageCleanupResult = StorageCleanupResult(
+            ok = false,
+            stillLocal = listOf("isGuest"),
+            stillSession = listOf("announcement:home"),
+            reason = "localStorage.remove:SecurityError",
+        )
+        val out = h.run()
+        assertEquals("清理 isGuest 失败不能让已保存成功账号降级", ClaimResult.SUCCESS, out.result)
+        assertTrue("清理失败要通知调度器清槽位会话兜底", out.needSessionReset)
+        assertEquals(1, h.repo.success.size)
+        assertTrue(h.repo.failed.isEmpty())
+        assertTrue(
+            "应写可见清理告警（含 isGuest 与原因）",
+            h.logs.entries.any {
+                it.step == "CLAIM_LOGOUT_CLEANUP" && it.level == LogLevel.WARN &&
+                    it.message.contains("localStorage 仍存在=isGuest") &&
+                    it.message.contains("SecurityError")
+            },
+        )
+        assertTrue("成功账号日志仍应记录为成功", h.logs.entries.any { it.step == "SAVE_SUCCESS" && it.level == LogLevel.INFO })
+    }
+
+    @Test
+    fun `announcement popup without credentials waits to timeout and reports NO_DISTRIBUTION`() {
+        val cfg = testConfig(popupTimeoutMs = 1500)
+        val h = Harness(announcementSnap(), config = cfg)
+        h.gateway.snapshot = announcementSnap()
+        h.gateway.onLoad = { h.gateway.snapshot = announcementSnap() }
+        val out = h.run(cfg)
+        assertEquals("无账号公告框不能被当成分发成功或提取失败", ClaimResult.NO_DISTRIBUTION, out.result)
+        assertEquals(FailureType.NO_DISTRIBUTION, out.failureType)
+        assertEquals("AWAIT_DISTRIBUTION", out.failureStep)
+        assertFalse("不得提前报 POPUP_EXTRACT_FAILED", out.errorMessage?.contains("POPUP_EXTRACT_FAILED") == true)
+        assertEquals("单次等待窗口只打开一次网站", 1, h.gateway.loaded.size)
+        assertTrue("等待公告框期间不点击任何节点", h.gateway.tapped.isEmpty())
+        assertTrue(h.repo.success.isEmpty() && h.repo.failed.isEmpty())
+        assertEquals("未分发不应触发退出后的存储清理", 0, h.gateway.storageCleanups.size)
+        assertTrue(
+            "公告框等待日志不得出现已提取账号",
+            h.logs.entries.none { it.step == "CLAIM_POPUP_EXTRACT" && it.message.contains("已从注册成功弹窗提取") },
+        )
+    }
+
+    @Test
+    fun `announcement then real popup within wait window is captured and succeeds`() {
+        val h = Harness(comicHomeSnap(), config = testConfig(popupTimeoutMs = 4000))
+        wirePopupSite(h)
+        val gw = h.gateway
+        val start = h.time.t
+        var switched = false
+        gw.snapshotProvider = {
+            if (!switched && h.time.t - start >= 1000L) {
+                switched = true
+                gw.snapshot = popupSnap()
+            }
+            if (switched) gw.snapshot else announcementSnap()
+        }
+        val out = h.run()
+        assertEquals("type=${out.failureType} step=${out.failureStep} msg=${out.errorMessage}", ClaimResult.SUCCESS, out.result)
+        assertEquals("QMJU872", out.account)
+        assertTrue("公告框之后出现真实账号弹窗应继续等待并提取", switched)
+        assertEquals(1, h.repo.success.size)
+        assertEquals(1, h.gateway.storageCleanups.size)
     }
 
     // ---------------- 失败分支 ----------------

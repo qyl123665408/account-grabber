@@ -124,4 +124,8 @@ data class LogoutRules(
         "退出此账号", "退出此帐号", "安全退出", "注销登录",
     ),
     val loggedOutMarkers: List<String> = listOf("登录", "账号登录"),
+    /** V1.013：退出成功后清理的 localStorage 键（站点实测退出写入 isGuest=1，阻断下一轮分发） */
+    val clearLocalStorageKeys: List<String> = listOf("isGuest"),
+    /** V1.013：退出成功后清理的 sessionStorage 键（公告弹窗每会话只弹一次，同会话 reload 会抑制账号弹窗） */
+    val clearSessionStorageKeys: List<String> = listOf("announcement:home"),
 )

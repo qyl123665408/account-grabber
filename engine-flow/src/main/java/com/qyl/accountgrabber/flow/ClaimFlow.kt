@@ -10,6 +10,7 @@ import com.qyl.accountgrabber.model.PageNode
 import com.qyl.accountgrabber.model.PageSnapshot
 import com.qyl.accountgrabber.model.Rules
 import com.qyl.accountgrabber.model.SaveSuccessResult
+import com.qyl.accountgrabber.model.StorageCleanupResult
 import com.qyl.accountgrabber.model.SystemTimeSource
 import com.qyl.accountgrabber.model.TaskState
 import com.qyl.accountgrabber.model.TimeSource
@@ -369,9 +370,9 @@ class ClaimFlow(
 
         if (!ext.complete) {
             if (ext.anyFound) st.dist = ext
-            val strongHit = info.visible || info.hasStrongMarker ||
-                PopupRecognizer.textLooksLikePopup(lastSnap.pageText, rules) ||
-                lastSnap.pageText.contains("成功注册") || lastSnap.pageText.contains("请截图保存")
+            // V1.013：只有真实分发弹窗（强标记或已提取到部分账密）才是 EXTRACT_FAILED；
+            // 无账号公告框只有关键词/标题，等待超时后必须按 NO_DISTRIBUTION 处理。
+            val strongHit = info.hasStrongMarker || ext.anyFound
             if (strongHit) {
                 throw StepFailure(
                     TaskState.AWAIT_DISTRIBUTION, FailureType.POPUP_EXTRACT_FAILED,
@@ -778,6 +779,56 @@ class ClaimFlow(
 
     // ---------------- 弹窗流程：改密成功已保存后退出（我的 → 滚到底 → 退出登录，不用更换帐号） ----------------
 
+    /**
+     * V1.013：退出登录已确认成功后，清理站点阻断下一轮分发的本地标记：
+     * - localStorage.isGuest（站点退出后写入 1，下一轮访问会被当成游客，不再分发账密）
+     * - sessionStorage.announcement:home（公告每会话只弹一次，同会话 reload 会抑制账号弹窗）
+     * 清理失败只记清理告警，由调度器清空槽位会话兜底；不影响已保存账号的成功状态。
+     */
+    private suspend fun clearLogoutSiteState(st: RunState): Boolean {
+        val ctx = st.ctx
+        val rules = st.rules
+        val localKeys = rules.logout.clearLocalStorageKeys.distinct()
+        val sessionKeys = rules.logout.clearSessionStorageKeys.distinct()
+        if (localKeys.isEmpty() && sessionKeys.isEmpty()) return true
+        val result = try {
+            gateway.clearStorageKeys(localKeys, sessionKeys)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Throwable) {
+            StorageCleanupResult(
+                ok = false,
+                stillLocal = localKeys,
+                stillSession = sessionKeys,
+                reason = e.message ?: e.javaClass.simpleName,
+            )
+        }
+        if (result.ok) {
+            try {
+                trace.log(
+                    LogLevel.INFO, "CLAIM_LOGOUT_CLEANUP",
+                    "退出后已清 isGuest / 公告会话标记（localStorage=${localKeys.joinToString()}, " +
+                        "sessionStorage=${sessionKeys.joinToString()}）",
+                    ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+                )
+            } catch (_: Throwable) {
+            }
+            return true
+        }
+        st.logoutCleanupFailed = true
+        try {
+            trace.log(
+                LogLevel.WARN, "CLAIM_LOGOUT_CLEANUP",
+                "退出后清理站点存储标记失败（清理告警）：localStorage 仍存在=${result.stillLocal.joinToString()}，" +
+                    "sessionStorage 仍存在=${result.stillSession.joinToString()}，reason=${result.reason.take(160)}；" +
+                    "账号已保存为成功、不回退成功数，将由调度器清空槽位会话兜底",
+                ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+            )
+        } catch (_: Throwable) {
+        }
+        return false
+    }
+
     private suspend fun runPopupLogout(st: RunState) {
         val ctx = st.ctx
         setState(st, TaskState.LOGOUT)
@@ -786,8 +837,9 @@ class ClaimFlow(
             "改密成功且已保存成功账号，立即退出登录（我的 → 退出登录；不点击更换帐号）",
             ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
         )
+        var loggedOut = false
         try {
-            st.auth.logoutForClaim(
+            loggedOut = st.auth.logoutForClaim(
                 timeoutMs = ctx.config.stepTimeoutMs.coerceAtLeast(15000L),
                 normalizeBeforeLogout = ctx.config.claimNormalizeBeforeLogout,
             )
@@ -810,7 +862,22 @@ class ClaimFlow(
                 )
             } catch (_: Throwable) {
             }
+            return
         }
+        if (!loggedOut) {
+            st.logoutCleanupFailed = true
+            try {
+                trace.log(
+                    LogLevel.WARN, "CLAIM_LOGOUT_CLEANUP",
+                    "退出登录未确认进入未登录态（清理告警）；账号已保存为成功、不回退成功数，将由调度器清空槽位会话兜底",
+                    ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+                )
+            } catch (_: Throwable) {
+            }
+            return
+        }
+        // 仅在确认已退出（未登录态）后清理；清理失败置 logoutCleanupFailed，由成功分支清槽位会话兜底
+        clearLogoutSiteState(st)
     }
 
     // ---------------- 旧版表单流程步骤（claimFlowMode=formLogin） ----------------

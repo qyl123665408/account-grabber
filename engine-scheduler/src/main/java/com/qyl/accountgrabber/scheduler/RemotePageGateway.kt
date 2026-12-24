@@ -5,9 +5,11 @@ import com.qyl.accountgrabber.model.LoadResult
 import com.qyl.accountgrabber.model.ModalConfirmResult
 import com.qyl.accountgrabber.model.PageGateway
 import com.qyl.accountgrabber.model.PageSnapshot
+import com.qyl.accountgrabber.model.StorageCleanupResult
 import com.qyl.accountgrabber.model.TapResult
 import com.qyl.accountgrabber.model.WaitResult
 import com.qyl.accountgrabber.model.WorkerCapabilities
+import com.qyl.accountgrabber.worker.ClearStorageKeysPayload
 import com.qyl.accountgrabber.worker.DialogPolicyPayload
 import com.qyl.accountgrabber.worker.LoadPayload
 import com.qyl.accountgrabber.worker.ScrollNodePayload
@@ -145,6 +147,22 @@ class RemotePageGateway(
             json.decodeFromString(ModalConfirmResult.serializer(), resp.data ?: "{}")
         } catch (t: Throwable) {
             ModalConfirmResult(reason = "BAD_RESPONSE:${t.message ?: ""}".take(120))
+        }
+    }
+
+    override suspend fun clearStorageKeys(
+        localStorageKeys: List<String>,
+        sessionStorageKeys: List<String>,
+    ): StorageCleanupResult {
+        val resp = callSoft(
+            WorkerProtocol.T_CLEAR_STORAGE_KEYS,
+            json.encodeToString(ClearStorageKeysPayload(localStorageKeys, sessionStorageKeys)),
+            8000,
+        ) ?: return StorageCleanupResult(ok = false, reason = "WORKER_ERROR")
+        return try {
+            json.decodeFromString(StorageCleanupResult.serializer(), resp.data ?: "{}")
+        } catch (t: Throwable) {
+            StorageCleanupResult(ok = false, reason = "BAD_RESPONSE:${t.message ?: ""}".take(120))
         }
     }
 

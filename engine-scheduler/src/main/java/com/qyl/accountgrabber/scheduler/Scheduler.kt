@@ -443,9 +443,11 @@ class Scheduler(
             val settledAt = settlement.settledAt
             val interval = settlement.intervalSec
             val nextAt = settlement.nextRunAt
+            val successWaitText = if (interval <= 0) "成功后延迟 0 秒，立即进入下一轮新页面" else "等待 ${interval} 秒后重新打开网站检查分发"
+            val successText = "$successWaitText（closedAt=$settledAt，nextRunAt=$nextAt）"
             if (settlement.success) {
                 if (settlement.needSessionReset) {
-                    // V1.012：改密成功已落库，退出登录清理失败只算清理告警，不改变账号成功与 210 秒等待
+                    // V1.012：改密成功已落库，退出登录清理失败只算清理告警；V1.013 等待按成功延迟（默认 0）
                     val (level, detail) = when {
                         settlement.sessionCleared ->
                             LogLevel.WARN to "退出登录清理失败，已清空槽位会话兜底=成功"
@@ -457,7 +459,7 @@ class Scheduler(
                     try {
                         trace.log(
                             level, "SCHEDULER",
-                            "领取成功（改密成功已落库，账号保持成功）：$detail；closedAt=$settledAt，等待 ${interval} 秒后重新打开网站检查分发（nextRunAt=$nextAt）",
+                            "领取成功（改密成功已落库，账号保持成功）：$detail；$successText",
                             groupId = group.id, taskId = task.id, attemptId = attemptId, slot = slot,
                         )
                     } catch (_: Throwable) {
@@ -471,7 +473,7 @@ class Scheduler(
                     try {
                         trace.log(
                             LogLevel.INFO, "SCHEDULER",
-                            "领取成功：退出登录后已$afterAction；closedAt=$settledAt，等待 ${interval} 秒后重新打开网站检查分发（nextRunAt=$nextAt）",
+                            "领取成功：退出登录后已$afterAction；$successText",
                             groupId = group.id, taskId = task.id, attemptId = attemptId, slot = slot,
                         )
                     } catch (_: Throwable) {

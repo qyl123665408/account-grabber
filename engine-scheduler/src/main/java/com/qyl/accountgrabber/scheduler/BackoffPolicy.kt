@@ -10,21 +10,27 @@ import com.qyl.accountgrabber.model.TaskState
 import com.qyl.accountgrabber.model.TimeSource
 import com.qyl.accountgrabber.model.AppConfig
 
-/** 退避与轮询（计划书 4.5）：成功立即回初始间隔；未分发或配置允许时按步长递减并封底 */
+/** 退避与轮询：V1.013 起成功延迟默认 0 秒；未分发/异常退避单独使用 210→180→…→60 序列 */
 class BackoffPolicy {
 
-    /** 返回 (新 interval 秒, 新 nextRunAt 毫秒) */
+    /**
+     * 成功后下一轮延迟（默认 0 秒，立即进入下一轮新页面）。
+     * 旧 intervalInitSec 仅用于异常/未分发退避，不再作为成功后的强制等待。
+     */
     fun onSuccess(config: AppConfig, now: Long): Pair<Int, Long> {
-        val interval = config.intervalInitSec
-        return interval to now + interval * 1000L
+        val delay = config.successDelaySec.coerceAtLeast(0)
+        return delay to now + delay * 1000L
     }
 
     fun onFailure(currentIntervalSec: Int, type: FailureType, config: AppConfig, now: Long): Pair<Int, Long> {
+        // 成功后 intervalSec 会变成成功延迟（默认 0）。异常/未分发退避必须从 intervalInitSec 重新起步，
+        // 不能因为成功间隔为 0 就把首次未分发算成 0 秒或直接压到最低 60 秒。
+        val base = if (currentIntervalSec < config.intervalMinSec) config.intervalInitSec else currentIntervalSec
         val decrease = type == FailureType.NO_DISTRIBUTION || config.backoffOnFlowFailure
         val next = if (decrease) {
-            maxOf(config.intervalMinSec, currentIntervalSec - config.intervalStepSec)
+            maxOf(config.intervalMinSec, base - config.intervalStepSec)
         } else {
-            currentIntervalSec
+            base
         }
         return next to now + next * 1000L
     }
@@ -128,7 +134,16 @@ class TaskRegistry(
         for (slot in 0 until count) {
             val old = existing.firstOrNull { it.slotIndex == slot }
             fresh[slot] = if (old != null) {
-                old.copy(mode = mode)
+                // 升级 V1.013 时，旧版本“成功后固定等 210 秒”的 nextRunAt 不再沿用：按新的成功延迟（默认 0）立即接上。
+                val successDelay = config.successDelaySec.coerceAtLeast(0)
+                val oldNextRunAt = old.nextRunAt
+                val staleSuccessWait = old.lastResult == "success" && oldNextRunAt != null &&
+                    oldNextRunAt > now + successDelay * 1000L
+                if (staleSuccessWait) {
+                    old.copy(mode = mode, intervalSec = successDelay, nextRunAt = now + successDelay * 1000L)
+                } else {
+                    old.copy(mode = mode)
+                }
             } else {
                 val (interval, nextAt) = backoff.initial(config, now)
                 TaskRecord(mode = mode, slotIndex = slot, state = TaskState.IDLE, intervalSec = interval, nextRunAt = nextAt, updatedAt = now)

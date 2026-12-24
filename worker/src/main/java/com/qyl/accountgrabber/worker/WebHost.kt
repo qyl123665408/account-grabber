@@ -82,6 +82,11 @@ class WebHost(private val registry: WebSessionRegistry) {
                 val res = registry.page(req.slot).clickModalConfirm()
                 ok(req, data = json.encodeToString(res))
             }
+            WorkerProtocol.T_CLEAR_STORAGE_KEYS -> {
+                val p = json.decodeFromString(ClearStorageKeysPayload.serializer(), req.payload)
+                val res = registry.page(req.slot).clearStorageKeys(p.localStorageKeys, p.sessionStorageKeys)
+                ok(req, data = json.encodeToString(res))
+            }
             WorkerProtocol.T_SHUTDOWN -> {
                 registry.clearAllPages()
                 ok(req)

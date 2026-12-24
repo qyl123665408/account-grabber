@@ -27,6 +27,7 @@ import com.qyl.accountgrabber.model.DialogAutoConfirm
 import com.qyl.accountgrabber.model.LoadResult
 import com.qyl.accountgrabber.model.ModalConfirmResult
 import com.qyl.accountgrabber.model.PageSnapshot
+import com.qyl.accountgrabber.model.StorageCleanupResult
 import com.qyl.accountgrabber.model.TapResult
 import com.qyl.accountgrabber.model.WaitResult
 import kotlinx.coroutines.CompletableDeferred
@@ -297,6 +298,31 @@ class WebPage(
             json.decodeFromString(ModalConfirmResult.serializer(), raw)
         } catch (t: Throwable) {
             ModalConfirmResult(reason = "PARSE_ERROR:${t.message ?: ""}".take(120))
+        }
+    }
+
+    /** V1.013：退出成功后按白名单清理站点 localStorage/sessionStorage 键并回读验证 */
+    suspend fun clearStorageKeys(localStorageKeys: List<String>, sessionStorageKeys: List<String>): StorageCleanupResult {
+        if (localStorageKeys.isEmpty() && sessionStorageKeys.isEmpty()) {
+            return StorageCleanupResult(ok = true, reason = "NO_KEYS")
+        }
+        val script = DomScripts.buildClearStorageScript(localStorageKeys, sessionStorageKeys)
+        val raw = evaluateJsString(script, 6000)
+            ?: return StorageCleanupResult(
+                ok = false,
+                stillLocal = localStorageKeys,
+                stillSession = sessionStorageKeys,
+                reason = "JS_NO_RESULT",
+            )
+        return try {
+            json.decodeFromString(StorageCleanupResult.serializer(), raw)
+        } catch (t: Throwable) {
+            StorageCleanupResult(
+                ok = false,
+                stillLocal = localStorageKeys,
+                stillSession = sessionStorageKeys,
+                reason = "PARSE_ERROR:${t.message ?: ""}".take(120),
+            )
         }
     }
 

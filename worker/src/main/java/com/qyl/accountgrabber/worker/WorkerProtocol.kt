@@ -39,6 +39,7 @@ object WorkerProtocol {
     const val T_SET_DIALOG_POLICY = "setDialogPolicy"
     const val T_TAP_AT = "tapAt"
     const val T_CLICK_MODAL_CONFIRM = "clickModalConfirm"
+    const val T_CLEAR_STORAGE_KEYS = "clearStorageKeys"
     const val T_SHUTDOWN = "shutdown"
 }
 
@@ -80,3 +81,10 @@ data class TapAtPayload(val x: Float, val y: Float, val viewportWidth: Float)
 
 @Serializable
 data class ScrollNodePayload(val nodeId: Int)
+
+/** V1.013：退出后按白名单删除站点 localStorage / sessionStorage 键 */
+@Serializable
+data class ClearStorageKeysPayload(
+    val localStorageKeys: List<String> = emptyList(),
+    val sessionStorageKeys: List<String> = emptyList(),
+)

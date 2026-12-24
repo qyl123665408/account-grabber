@@ -75,7 +75,7 @@ class MockSite(private val state: MockState) {
             uri == "/mock/update.json" -> handleUpdateJson(session)
             uri == "/mock/update.apk" -> handleUpdateApk()
             state.variant == "popup" && uri.startsWith("/mock/popup") -> handlePopupRoute(session, uri, method)
-            state.variant == "popup" && (uri == "/mock" || uri == "/") -> handlePopupHome(session)
+            state.variant == "popup" && (uri == "/mock" || uri == "/") -> handlePopupEntry(session)
             uri == "/mock/uni/login" && method == Method.POST -> handleUniLogin(session)
             uri == "/mock/uni/login" -> handleUniLoginPage(session, error = null)
             uri == "/mock/uni/change" && method == Method.POST -> handleUniChange(session)
@@ -481,7 +481,48 @@ class MockSite(private val state: MockState) {
         uri == "/mock/popup/me" -> handlePopupMe(session)
         uri == "/mock/popup/logout" && method == Method.POST -> handlePopupLogout(session)
         uri == "/mock/popup/loggedout" -> handlePopupLoggedOut(session)
+        uri == "/mock/popup/home" -> handlePopupHome(session)
+        uri == "/mock/popup/guest" -> handlePopupGuest(session)
+        uri == "/mock/popup" || uri == "/mock/popup/entry" -> handlePopupEntry(session)
         else -> handlePopupHome(session)
+    }
+
+    /** V1.013 Mock：模拟真实站点入口先按 localStorage.isGuest 判定游客，游客只看到无账号公告框 */
+    private fun handlePopupEntry(session: IHTTPSession): Response {
+        val (s, isNew) = ensureSession(session)
+        val body = """
+            <div class="header"><span class="title">漫画</span></div>
+            <div style="padding:16px">正在进入…</div>
+            <script>
+            (function(){
+              try {
+                if (localStorage.getItem('isGuest') !== null) location.replace('/mock/popup/guest');
+                else location.replace('/mock/popup/home');
+              } catch (e) { location.replace('/mock/popup/home'); }
+            })();
+            </script>
+        """.trimIndent()
+        return html(Response.Status.OK, popupPage("漫画", body), s.id, isNew)
+    }
+
+    /** V1.013 Mock：退出写入 isGuest=1 后下一轮只弹公告（无真实账号/初始密码），用于验证不误判分发 */
+    private fun handlePopupGuest(session: IHTTPSession): Response {
+        val (s, isNew) = ensureSession(session)
+        val close = popupCloseHtml().replace("regPopup", "annPopup")
+        val body = """
+            ${popupComicBody(s)}
+            <div id="annPopup" class="uni-popup" role="dialog" aria-modal="true">
+              <div class="popup-box">
+                $close
+                <div class="reg-title">歪歪漫画</div>
+                <div class="reg-line">备用网址：yymh1627.com</div>
+                <div class="reg-line">永久邮箱：service@example.com</div>
+                <div class="reg-line">在线客服：请点击右下方【账号】-【在线客服】</div>
+                <button type="button" class="reg-btn" onclick="document.getElementById('annPopup').style.display='none'">我已截图</button>
+              </div>
+            </div>
+        """.trimIndent()
+        return html(Response.Status.OK, popupPage("漫画", body), s.id, isNew)
     }
 
     private fun popupLoginForm(s: MockState.Session, error: String?): String {
@@ -561,8 +602,8 @@ class MockSite(private val state: MockState) {
 
     private fun popupOverlayHtml(s: MockState.Session): String {
         val hidden = if (state.popupMode == "delay") " style=\"display:none\"" else ""
-        val script = if (state.popupMode == "delay") {
-            "<script>setTimeout(function(){var p=document.getElementById('regPopup');if(p)p.style.display='flex';},${state.popupDelayMs});</script>"
+        val delayScript = if (state.popupMode == "delay") {
+            "setTimeout(function(){var p=document.getElementById('regPopup');if(p)p.style.display='flex';},${state.popupDelayMs});"
         } else ""
         return """
             <div id="regPopup" class="uni-popup" role="dialog" aria-modal="true"$hidden>
@@ -575,7 +616,20 @@ class MockSite(private val state: MockState) {
                 <button type="button" class="reg-btn" onclick="document.getElementById('regPopup').style.display='none'">我已截图</button>
               </div>
             </div>
-            $script
+            <script>
+            (function(){
+              try {
+                var p = document.getElementById('regPopup');
+                // V1.013 Mock：公告每会话只展示一次；同会话 reload 时不再显示账号弹窗（模拟 sessionStorage announcement:home 阻断）
+                if (sessionStorage.getItem('announcement:home') === '1') {
+                  if (p) p.style.display = 'none';
+                } else {
+                  sessionStorage.setItem('announcement:home', '1');
+                  $delayScript
+                }
+              } catch (e) {}
+            })();
+            </script>
         """.trimIndent()
     }
 
@@ -700,7 +754,9 @@ class MockSite(private val state: MockState) {
 
     private fun handlePopupLoggedOut(session: IHTTPSession): Response {
         val (s, isNew) = ensureSession(session)
-        return html(Response.Status.OK, popupPage("我的", popupMyBody(s, false)), s.id, isNew)
+        // V1.013 Mock：模拟真实站点退出后写入 localStorage.isGuest=1（不清除则下一轮只弹无账号公告）
+        val body = "${popupMyBody(s, false)}<script>try{localStorage.setItem('isGuest','1');}catch(e){}</script>"
+        return html(Response.Status.OK, popupPage("我的", body), s.id, isNew)
     }
 
     // ---------------- 控制接口 ----------------

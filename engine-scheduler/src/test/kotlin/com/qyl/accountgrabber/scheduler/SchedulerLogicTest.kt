@@ -20,7 +20,8 @@ class SchedulerLogicTest {
     @Test
     fun appConfig_defaults_matchSiteCooldownDesign() {
         val c = AppConfig()
-        assertEquals(210, c.intervalInitSec)
+        assertEquals("V1.013：成功后默认不等待", 0, c.successDelaySec)
+        assertEquals("210/30/60 仅用于异常/未分发退避", 210, c.intervalInitSec)
         assertEquals(30, c.intervalStepSec)
         assertEquals(60, c.intervalMinSec)
         assertFalse("默认仅未分发才递减等待", c.backoffOnFlowFailure)
@@ -41,12 +42,41 @@ class SchedulerLogicTest {
     }
 
     @Test
-    fun backoff_success_resetsToInitInterval() {
+    fun backoff_success_defaultsToZeroAndRunsImmediately() {
         val b = BackoffPolicy()
         val now = 5000L
         val (interval, nextAt) = b.onSuccess(cfg, now)
-        assertEquals(210, interval)
-        assertEquals(now + 210_000L, nextAt)
+        assertEquals("成功后默认延迟 0 秒", 0, interval)
+        assertEquals(now, nextAt)
+    }
+
+    @Test
+    fun backoff_successDelayConfigurableAndIndependentFromFailureInit() {
+        val b = BackoffPolicy()
+        val now = 5000L
+        val (interval, nextAt) = b.onSuccess(cfg.copy(successDelaySec = 30), now)
+        assertEquals(30, interval)
+        assertEquals(now + 30_000L, nextAt)
+        // 自定义成功后延迟不改变异常/未分发退避的起点 210→180
+        val (firstNoDist, _) = b.onFailure(30, FailureType.NO_DISTRIBUTION, cfg.copy(successDelaySec = 30), now)
+        assertEquals(180, firstNoDist)
+    }
+
+    @Test
+    fun backoff_afterSuccessFailureRestartsFromInitThenDecreases() {
+        val b = BackoffPolicy()
+        val now = 7000L
+        val (successInterval, _) = b.onSuccess(cfg, now)
+        assertEquals(0, successInterval)
+        // 成功后 intervalSec=0，下一次未分发仍必须从 210→180 起步，不能算成 0 或直接 60
+        val (first, firstAt) = b.onFailure(successInterval, FailureType.NO_DISTRIBUTION, cfg, now)
+        assertEquals(180, first)
+        assertEquals(now + 180_000L, firstAt)
+        val (second, _) = b.onFailure(first, FailureType.NO_DISTRIBUTION, cfg, now)
+        assertEquals(150, second)
+        val (flowFailure, flowAt) = b.onFailure(0, FailureType.LOGIN_FAILED, cfg, now)
+        assertEquals("默认其他失败不递减，回到异常退避初始值 210", 210, flowFailure)
+        assertEquals(now + 210_000L, flowAt)
     }
 
     @Test
@@ -59,13 +89,13 @@ class SchedulerLogicTest {
     }
 
     @Test
-    fun cooldownStartsAfterPageCloseCompletionAndResetsOnSuccess() {
-        // V1.09：等待时间以 closePage 完成时刻为起点；成功后 210，未分发 180→150→…→60，不提前重开
+    fun cooldownFailureStartsAfterPageCloseCompletionAndSuccessDelayIndependent() {
+        // V1.013：成功后 0 秒立即下一轮；未分发 180→150→…→60 从关页完成时刻起算，不提前重开
         val b = BackoffPolicy()
         val closedAt = 123_456L
         val success = b.onSuccess(cfg, closedAt)
-        assertEquals(210 to (closedAt + 210_000L), success)
-        var interval = 210
+        assertEquals(0 to closedAt, success)
+        var interval = 0
         val expected = listOf(180, 150, 120, 90, 60, 60)
         for (sec in expected) {
             val (next, nextAt) = b.onFailure(interval, FailureType.NO_DISTRIBUTION, cfg, closedAt)
@@ -98,13 +128,13 @@ class SchedulerLogicTest {
         assertEquals("成功退出后只关页，不刷新/不清会话", listOf("close"), events)
         assertTrue(s.success)
         assertEquals(13_500L, s.settledAt)
-        assertEquals(210, s.intervalSec)
-        assertEquals(13_500L + 210_000L, s.nextRunAt)
+        assertEquals("V1.013：成功后默认延迟 0 秒", 0, s.intervalSec)
+        assertEquals(13_500L, s.nextRunAt)
     }
 
     @Test
-    fun settle_successWithLogoutCleanupFailureClearsSessionAndStillWaits210sFromCompletion() = runBlocking {
-        // V1.012：改密成功账号已落库，退出登录失败只作为清理告警；成功分支先清槽位会话兜底，仍按成功 210 秒等待
+    fun settle_successWithLogoutCleanupFailureClearsSessionAndStillImmediateNextRun() = runBlocking {
+        // V1.012：改密成功账号已落库，退出登录失败只作为清理告警；成功分支先清槽位会话兜底；V1.013 成功延迟默认 0
         var clock = 15_000L
         val events = mutableListOf<String>()
         val out = ClaimOutcome(attemptId = "a1b", result = ClaimResult.SUCCESS, needSessionReset = true)
@@ -122,8 +152,8 @@ class SchedulerLogicTest {
         assertTrue(s.sessionCleared)
         assertFalse(s.pageClosed)
         assertEquals(17_000L, s.settledAt)
-        assertEquals(210, s.intervalSec)
-        assertEquals(17_000L + 210_000L, s.nextRunAt)
+        assertEquals(0, s.intervalSec)
+        assertEquals(17_000L, s.nextRunAt)
     }
 
     @Test
@@ -145,12 +175,12 @@ class SchedulerLogicTest {
         assertFalse(s.sessionCleared)
         assertTrue(s.pageClosed)
         assertEquals(25_500L, s.settledAt)
-        assertEquals(210, s.intervalSec)
-        assertEquals(25_500L + 210_000L, s.nextRunAt)
+        assertEquals(0, s.intervalSec)
+        assertEquals(25_500L, s.nextRunAt)
     }
 
     @Test
-    fun settle_successWithLogoutCleanupFailureAndBothFailuresStillKeepsSuccessWait() = runBlocking {
+    fun settle_successWithLogoutCleanupFailureAndBothFailuresStillKeepsSuccessImmediate() = runBlocking {
         var clock = 26_000L
         val events = mutableListOf<String>()
         val out = ClaimOutcome(attemptId = "a1d", result = ClaimResult.SUCCESS, needSessionReset = true)
@@ -163,12 +193,12 @@ class SchedulerLogicTest {
             now = { clock },
         )
         assertEquals(listOf("clear", "close"), events)
-        assertTrue("即使清会话/关页均失败，账号仍是成功、等待仍 210 秒", s.success)
+        assertTrue("即使清会话/关页均失败，账号仍是成功、成功延迟仍为 0 秒", s.success)
         assertTrue(s.needSessionReset)
         assertFalse(s.sessionCleared)
         assertFalse(s.pageClosed)
-        assertEquals(210, s.intervalSec)
-        assertEquals(26_000L + 210_000L, s.nextRunAt)
+        assertEquals(0, s.intervalSec)
+        assertEquals(26_000L, s.nextRunAt)
     }
 
     @Test
