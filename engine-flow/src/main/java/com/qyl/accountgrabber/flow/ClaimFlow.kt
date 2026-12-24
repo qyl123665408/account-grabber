@@ -123,8 +123,9 @@ class ClaimFlow(
         st.dist = dist
         // 分发成功即自动登录（不再填写登录表单）；失败时清理阶段需要按已登录处理
         st.loginAttempted = true
+        // V1.03：关闭弹窗后可能回到漫画首页（无登录标志），此时不判断登录态；
+        // 先进入「我的」页，在 runPopupOpenSettings 中点击「我的」并等到我的页后再核对登录态
         closePopup(st)
-        verifyAutoLogin(st)
         runPopupOpenSettings(st)
         runPopupChangePassword(st)
         runPopupLogout(st)
@@ -196,8 +197,9 @@ class ClaimFlow(
         }
         if (PopupRecognizer.isVisible(snap, rules)) return
 
-        // 无弹窗但已是登录态：上次失败残留的旧账号，先退出/清会话再重开站点（F-11）
-        if (PopupRecognizer.isAutoLoggedIn(snap, rules) || AuthRecognizer.isLoggedIn(snap, rules)) {
+        // 无弹窗但已是登录态：上次失败残留的旧账号，先退出/清会话再重开站点（F-11）。
+        // V1.03：首页/漫画页没有登录后标志，必须进入「我的」页后再判断残留登录态
+        if (detectResidualLogin(st)) {
             trace.log(
                 LogLevel.WARN, "PREPARE", "检测到残留登录态且无注册弹窗，先退出登录后重新打开站点",
                 ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
@@ -220,13 +222,37 @@ class ClaimFlow(
             loadUrlOrThrow(st, url, "清理残留登录态后重新加载失败")
             snap = gateway.snapshot()
             if (PopupRecognizer.isVisible(snap, rules)) return
-            if (PopupRecognizer.isAutoLoggedIn(snap, rules) || AuthRecognizer.isLoggedIn(snap, rules)) {
+            if (detectResidualLogin(st)) {
                 // 刚重新加载尚未出现弹窗的宽限：若整页强标记+账密完整也视为弹窗
                 if (!PopupRecognizer.isVisible(snap, rules)) {
                     throw StepFailure(TaskState.PREPARE, FailureType.UNKNOWN, "清理残留登录态并重新加载后仍处于旧登录态")
                 }
             }
         }
+    }
+
+    /** 残留登录态预检：当前页没有登录标志时（首页/漫画页）先进入底部「我的」，只在「我的」页判断 */
+    private suspend fun detectResidualLogin(st: RunState): Boolean {
+        val ctx = st.ctx
+        val rules = st.rules
+        val snap = gateway.snapshot()
+        if (PopupRecognizer.isVisible(snap, rules)) return false
+        if (PopupRecognizer.isAutoLoggedIn(snap, rules)) return true
+        if (PopupRecognizer.isLoggedOutOnMine(snap, rules)) return false
+        val meTab = AuthRecognizer.findBottomTab(snap, rules.claim.navigation.mineTab) ?: return false
+        trace.log(
+            LogLevel.INFO, "PREPARE",
+            "当前页（page=${snap.title}）无登录标志，点击底部「${AuthRecognizer.safeTextOf(meTab)}」进入我的页核对残留登录态",
+            ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+        )
+        if (!tap(st, meTab.id)) return false
+        val waitMs = minOf(ctx.config.stepTimeoutMs, 6000L).coerceAtLeast(2000L)
+        val after = waitSnapshot(st, waitMs) { s ->
+            PopupRecognizer.isVisible(s, rules) ||
+                PopupRecognizer.isAutoLoggedIn(s, rules) ||
+                PopupRecognizer.isLoggedOutOnMine(s, rules)
+        } ?: gateway.snapshot()
+        return PopupRecognizer.isAutoLoggedIn(after, rules)
     }
 
     private suspend fun awaitPopup(st: RunState): DistributionInfo {
@@ -430,43 +456,42 @@ class ClaimFlow(
         pause(150)
     }
 
-    // ---------------- 自动登录态核对（不填登录表单） ----------------
+    // ---------------- 自动登录态核对（只在「我的」页，不填登录表单） ----------------
 
-    private suspend fun verifyAutoLogin(st: RunState) {
+    private suspend fun verifyAutoLoginOnMine(st: RunState, initial: PageSnapshot): PageSnapshot {
         val ctx = st.ctx
         val rules = st.rules
         trace.log(
-            LogLevel.INFO, "CLAIM_AUTO_LOGIN_CHECK", "检查自动登录态（不填写登录表单）",
+            LogLevel.INFO, "CLAIM_AUTO_LOGIN_CHECK", "在「我的」页检查自动登录态（不填写登录表单）",
             ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
         )
         val deadline = time.now() + minOf(ctx.config.stepTimeoutMs, 8000L).coerceAtLeast(1500L)
-        var snap = gateway.snapshot()
-        while (!PopupRecognizer.isAutoLoggedIn(snap, rules)) {
+        var snap = initial
+        while (true) {
+            if (PopupRecognizer.isAutoLoggedIn(snap, rules)) {
+                trace.log(
+                    LogLevel.INFO, "CLAIM_AUTO_LOGIN_CHECK", "已在我的页确认自动登录成功（无需填写登录表单）",
+                    ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+                )
+                return snap
+            }
+            if (PopupRecognizer.isLoggedOutOnMine(snap, rules)) {
+                throw StepFailure(
+                    TaskState.OPEN_SETTINGS, FailureType.AUTO_LOGIN_NOT_DETECTED,
+                    "进入我的页后未检测到已登录态（我的页显示「请登录」或登录表单，page=我的, title=${snap.title}, url=${snap.finalUrl}）",
+                )
+            }
             if (time.now() >= deadline) break
             pause(250)
             snap = gateway.snapshot()
         }
-        if (!PopupRecognizer.isAutoLoggedIn(snap, rules)) {
-            if (ctx.config.claimAllowLoginFormFallback && st.dist != null) {
-                trace.log(
-                    LogLevel.WARN, "CLAIM_AUTO_LOGIN_CHECK", "未检测到自动登录态，按配置回退旧版登录表单流程",
-                    ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
-                )
-                runLogin(st)
-                return
-            }
-            throw StepFailure(
-                TaskState.AWAIT_DISTRIBUTION, FailureType.AUTO_LOGIN_NOT_DETECTED,
-                "关闭注册成功弹窗后未检测到已登录态（页面无「退出登录/系统设置/任务中心」等登录后标志，page=${snap.title}, url=${snap.finalUrl}）",
-            )
-        }
-        trace.log(
-            LogLevel.INFO, "CLAIM_AUTO_LOGIN_CHECK", "已确认自动登录成功（无需填写登录表单）",
-            ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+        throw StepFailure(
+            TaskState.OPEN_SETTINGS, FailureType.AUTO_LOGIN_NOT_DETECTED,
+            "进入我的页后未检测到已登录态（我的页无「退出登录/系统设置」等已登录标志，page=我的, title=${snap.title}, url=${snap.finalUrl}）",
         )
     }
 
-    // ---------------- 弹窗流程：步骤 OPEN_MINE → OPEN_SETTINGS → 改密页 ----------------
+    // ---------------- 弹窗流程：步骤 OPEN_MINE → 我的页登录态 → OPEN_SETTINGS → 改密页 ----------------
 
     private suspend fun runPopupOpenSettings(st: RunState) {
         val ctx = st.ctx
@@ -482,11 +507,25 @@ class ClaimFlow(
             var snap = gateway.snapshot()
             if (PopupRecognizer.isChangePasswordPage(snap, rules)) return@run
 
-            // 1) 如当前不在「我的」页（首页等），先点底部「我的」
+            // V1.03：关闭弹窗后通常落在漫画首页（无登录标志）；先点底部「我的」进入我的页，再核对登录态
             var settingsNode = FieldAssociator.findActionButton(snap, settingsWords, rules = rules.normalize)
             var cpNode = FieldAssociator.findActionButton(snap, cpWords, rules = rules.normalize)
-            if (settingsNode == null && cpNode == null) {
-                val meTab = AuthRecognizer.findBottomTab(snap, rules.claim.navigation.mineTab)
+            val onAccountPage = settingsNode != null || cpNode != null ||
+                PopupRecognizer.isAutoLoggedIn(snap, rules) || PopupRecognizer.isLoggedOutOnMine(snap, rules)
+            if (!onAccountPage) {
+                var meTab = AuthRecognizer.findBottomTab(snap, rules.claim.navigation.mineTab)
+                if (meTab == null) {
+                    // 页面可能仍在加载，短暂等底部「我的」入口或我的页标志出现
+                    snap = waitSnapshot(st, minOf(ctx.config.stepTimeoutMs, 3000L).coerceAtLeast(800L)) { s ->
+                        AuthRecognizer.findBottomTab(s, rules.claim.navigation.mineTab) != null ||
+                            FieldAssociator.findActionButton(s, settingsWords, rules = rules.normalize) != null ||
+                            FieldAssociator.findActionButton(s, cpWords, rules = rules.normalize) != null ||
+                            PopupRecognizer.isChangePasswordPage(s, rules) ||
+                            PopupRecognizer.isAutoLoggedIn(s, rules) ||
+                            PopupRecognizer.isLoggedOutOnMine(s, rules)
+                    } ?: gateway.snapshot()
+                    meTab = AuthRecognizer.findBottomTab(snap, rules.claim.navigation.mineTab)
+                }
                 if (meTab != null) {
                     trace.log(
                         LogLevel.INFO, "CLAIM_OPEN_MINE",
@@ -497,12 +536,29 @@ class ClaimFlow(
                     snap = waitSnapshot(st, ctx.config.stepTimeoutMs) { s ->
                         FieldAssociator.findActionButton(s, settingsWords, rules = rules.normalize) != null ||
                             FieldAssociator.findActionButton(s, cpWords, rules = rules.normalize) != null ||
-                            PopupRecognizer.isChangePasswordPage(s, rules)
+                            PopupRecognizer.isChangePasswordPage(s, rules) ||
+                            PopupRecognizer.isAutoLoggedIn(s, rules) ||
+                            PopupRecognizer.isLoggedOutOnMine(s, rules)
                     } ?: gateway.snapshot()
-                    settingsNode = FieldAssociator.findActionButton(snap, settingsWords, rules = rules.normalize)
-                    cpNode = FieldAssociator.findActionButton(snap, cpWords, rules = rules.normalize)
+                } else {
+                    throw StepFailure(
+                        TaskState.OPEN_SETTINGS, FailureType.AUTO_LOGIN_NOT_DETECTED,
+                        "进入我的页后未检测到已登录态（当前页没有底部「我的」入口，page=我的, title=${snap.title}, url=${snap.finalUrl}）",
+                    )
                 }
+            } else {
+                trace.log(
+                    LogLevel.INFO, "CLAIM_OPEN_MINE",
+                    "当前已在「我的」页，直接核对登录态（page=${snap.title}）",
+                    ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+                )
             }
+
+            // 只在「我的」页判断登录态；我的页显示请登录/登录表单才算自动登录失败
+            snap = verifyAutoLoginOnMine(st, snap)
+            if (PopupRecognizer.isChangePasswordPage(snap, rules)) return@run
+            settingsNode = FieldAssociator.findActionButton(snap, settingsWords, rules = rules.normalize)
+            cpNode = FieldAssociator.findActionButton(snap, cpWords, rules = rules.normalize)
 
             // 2) 优先点「系统设置」进入设置页（我的页账号卡片“密码：******”可能被误判成改密入口，
             //    且真实站点“密码修改”位于系统设置二级页）；只有没有系统设置入口时才直接点改密入口

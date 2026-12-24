@@ -28,6 +28,10 @@ object RulesCodec {
         "退出登录", "退出登陆", "退出帐号", "退出账号", "退出当前账号", "退出当前帐号",
         "退出此账号", "退出此帐号", "安全退出", "注销登录",
     )
+    private val AUTO_LOGIN_DEFAULT_LOGGED_IN = listOf("退出登录", "系统设置")
+    private val AUTO_LOGIN_DEFAULT_LOGGED_OUT = listOf("请登录", "密码：请登录", "密码登录", "账号登录")
+    private val AUTO_LOGIN_OLD_DEFAULT_LOGGED_OUT = listOf("请登录", "密码登录", "账号登录")
+    private const val TASK_CENTER_MARKER = "任务中心"
 
     fun migrate(rules: Rules): Rules {
         val oldSettings = rules.settings
@@ -40,13 +44,27 @@ object RulesCodec {
         // 实测站点改密提交按钮为“确认修改”，旧规则仅含 确定/保存/修改/提交 时会点空
         val submitButtons = if ("确认修改" in oldCp.submitButtons) oldCp.submitButtons
             else listOf("确认修改") + oldCp.submitButtons
+        // V1.03：「任务中心」在未登录的我的页也出现，不能作为已登录标志；移除后为空则补默认值
+        val oldAuto = rules.claim.autoLogin
+        val cleanedLoggedIn = oldAuto.loggedInMarkers
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != TASK_CENTER_MARKER }
+            .distinct()
+        val loggedInMarkers = cleanedLoggedIn.ifEmpty { AUTO_LOGIN_DEFAULT_LOGGED_IN }
+        val loggedOutMarkers = if (oldAuto.loggedOutMarkers == AUTO_LOGIN_OLD_DEFAULT_LOGGED_OUT) {
+            AUTO_LOGIN_DEFAULT_LOGGED_OUT
+        } else {
+            oldAuto.loggedOutMarkers
+        }
+        val newAuto = oldAuto.copy(loggedInMarkers = loggedInMarkers, loggedOutMarkers = loggedOutMarkers)
         if (changeKeywords == oldSettings.changePasswordKeywords && logoutButtons == oldLogout.buttons &&
-            submitButtons == oldCp.submitButtons
+            submitButtons == oldCp.submitButtons && newAuto == oldAuto
         ) return rules
         return rules.copy(
             settings = oldSettings.copy(changePasswordKeywords = changeKeywords),
             changePassword = oldCp.copy(submitButtons = submitButtons),
             logout = oldLogout.copy(buttons = logoutButtons),
+            claim = rules.claim.copy(autoLogin = newAuto),
         )
     }
 }

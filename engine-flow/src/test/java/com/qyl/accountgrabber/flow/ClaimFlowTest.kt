@@ -256,8 +256,15 @@ class ClaimFlowTest {
             inViewport = inViewport, obscured = obscured,
         )
 
-        private fun snap(nodes: List<PageNode>, pageText: String, url: String = "http://mock.local/mock/") =
-            PageSnapshot(pageText = pageText, nodes = nodes, finalUrl = url, viewportWidth = 1080f, viewportHeight = 1920f)
+        private fun snap(
+            nodes: List<PageNode>,
+            pageText: String,
+            url: String = "http://mock.local/mock/",
+            title: String = "",
+        ) = PageSnapshot(
+            pageText = pageText, nodes = nodes, finalUrl = url, title = title,
+            viewportWidth = 1080f, viewportHeight = 1920f,
+        )
 
         private fun popupSnap(
             account: String? = "QMJU872",
@@ -285,6 +292,17 @@ class ClaimFlowTest {
             return snap(nodes, pageText, "http://mock.local/mock/")
         }
 
+        /** 关闭弹窗后真实落点：漫画首页，只有底部首页/我的导航，没有任何登录后标志 */
+        private fun comicHomeSnap(): PageSnapshot = snap(
+            listOf(
+                node(200, text = "首页", tag = "a", clickable = true, x = 0f, y = 1860f, w = 540f, h = 56f, inBar = true),
+                node(201, text = "我的", tag = "a", clickable = true, x = 540f, y = 1860f, w = 540f, h = 56f, inBar = true),
+            ),
+            "漫画 热门漫画 最近更新 首页 我的",
+            "http://mock.local/index/index",
+            title = "漫画",
+        )
+
         private fun myTopSnap(): PageSnapshot = snap(
             listOf(
                 node(100, text = "QMJU872", x = 40f, y = 120f),
@@ -294,7 +312,8 @@ class ClaimFlowTest {
                 node(103, text = "我的", tag = "a", clickable = true, x = 900f, y = 1860f, w = 180f, h = 56f, inBar = true),
             ),
             "QMJU872 密码：****** 任务中心 系统设置 加入代理 退出登录 首页 我的",
-            "http://mock.local/mock/",
+            "http://mock.local/mock/popup/me",
+            title = "我的",
         )
 
         private fun myScrolledSnap(): PageSnapshot = snap(
@@ -306,7 +325,8 @@ class ClaimFlowTest {
                 node(103, text = "我的", tag = "a", clickable = true, x = 900f, y = 1860f, w = 180f, h = 56f, inBar = true),
             ),
             "QMJU872 密码：****** 任务中心 系统设置 加入代理 退出登录 首页 我的",
-            "http://mock.local/mock/",
+            "http://mock.local/mock/popup/me",
+            title = "我的",
         )
 
         private fun settingsSnap(): PageSnapshot = snap(
@@ -338,7 +358,8 @@ class ClaimFlowTest {
                 node(82, text = "我的", tag = "a", clickable = true, x = 900f, y = 1860f, w = 180f, h = 56f, inBar = true),
             ),
             "请登录 密码：请登录 任务中心 系统设置 首页 我的",
-            "http://mock.local/mock/loggedout",
+            "http://mock.local/mock/popup/loggedout",
+            title = "我的",
         )
 
         private fun loginPageSnap(): PageSnapshot = snap(
@@ -351,8 +372,15 @@ class ClaimFlowTest {
             "http://mock.local/mock/",
         )
 
-        /** 把网关接到 popup 变体页面流转：关闭弹窗→我的→系统设置→密码修改→提交成功→退出 */
-        private fun wirePopupSite(h: Harness, afterClose: () -> PageSnapshot = { myTopSnap() }) {
+        /**
+         * 把网关接到 popup 变体页面流转：
+         * 关闭弹窗 → 漫画首页（无登录标志）→ 点底部「我的」→ 我的页 → 系统设置 → 密码修改 → 提交成功 → 退出
+         */
+        private fun wirePopupSite(
+            h: Harness,
+            afterClose: () -> PageSnapshot = { comicHomeSnap() },
+            onMineTab: () -> PageSnapshot = { myTopSnap() },
+        ) {
             val gw = h.gateway
             var page = "popup"
             gw.snapshot = popupSnap()
@@ -362,7 +390,13 @@ class ClaimFlowTest {
             }
             gw.onTap = { id ->
                 when (id) {
-                    10 -> { gw.snapshot = afterClose(); page = "meTop" }
+                    10 -> { gw.snapshot = afterClose(); page = "afterClose" }
+                    201 -> {
+                        if (page == "afterClose") {
+                            gw.snapshot = onMineTab()
+                            page = if (gw.snapshot.nodes.any { it.text.contains("请登录") }) "loggedOut" else "meTop"
+                        }
+                    }
                     101 -> { gw.snapshot = settingsSnap(); page = "settings" }
                     30 -> { gw.snapshot = changeSnap(false); page = "change" }
                     60 -> { gw.snapshot = changeSnap(true); page = "changeToast" }
@@ -409,6 +443,7 @@ class ClaimFlowTest {
 
         // 关闭弹窗只点右上角图标 10，不点“我已截图”7；退出不用“更换帐号”31
         assertTrue(h.gateway.tapped.contains(10))
+        assertTrue("关闭弹窗回漫画首页后应点底部「我的」", h.gateway.tapped.contains(201))
         assertTrue(h.gateway.tapped.contains(101))
         assertTrue(h.gateway.tapped.contains(30))
         assertTrue(h.gateway.tapped.contains(60))
@@ -428,6 +463,27 @@ class ClaimFlowTest {
             assertTrue("缺少日志步骤 $expected，实际=$steps", steps.contains(expected))
         }
         assertTrue("日志不应包含小组密码明文", h.logs.entries.none { it.message.contains("Groups1234") })
+        val stepSeq = h.logs.entries.map { it.step }
+        val closeAt = stepSeq.indexOf("CLAIM_POPUP_CLOSE")
+        val mineAt = stepSeq.indexOf("CLAIM_OPEN_MINE")
+        val checkAt = stepSeq.indexOf("CLAIM_AUTO_LOGIN_CHECK")
+        val settingsAt = stepSeq.indexOf("CLAIM_OPEN_SETTINGS")
+        assertTrue("日志顺序应为 关闭弹窗→我的→核对登录态→系统设置，实际=$stepSeq",
+            closeAt in 0 until mineAt && mineAt < checkAt && checkAt < settingsAt)
+    }
+
+    @Test
+    fun `popup close lands on comic home without login markers and does not report login error`() {
+        val h = Harness(loginPageSnap())
+        wirePopupSite(h)
+        val out = h.run()
+        assertEquals("关闭弹窗后首页无退出登录/系统设置不应报错：type=${out.failureType} msg=${out.errorMessage}",
+            ClaimResult.SUCCESS, out.result)
+        assertTrue("应继续点底部「我的」进入我的页", h.gateway.tapped.contains(201))
+        assertTrue(h.logs.entries.none { it.message.contains("AUTO_LOGIN_NOT_DETECTED") })
+        val stepSeq = h.logs.entries.map { it.step }
+        assertTrue(stepSeq.indexOf("CLAIM_OPEN_MINE") in 0 until stepSeq.indexOf("CLAIM_AUTO_LOGIN_CHECK"))
+        assertTrue(stepSeq.indexOf("CLAIM_AUTO_LOGIN_CHECK") < stepSeq.indexOf("CLAIM_OPEN_SETTINGS"))
     }
 
     @Test
@@ -455,13 +511,14 @@ class ClaimFlowTest {
             page = "popup"
         }
         gw.onTapAt = { x, y, _ ->
-            // 应点击右上角那个 x 换算后的 CSS 坐标
+            // 应点击右上角那个 x 换算后的 CSS 坐标；关闭后先落漫画首页，再点「我的」
             assertTrue("应选择右上角小叉而不是左下角 ×，实际 x=$x y=$y", x > 500f && y < 700f)
-            gw.snapshot = myTopSnap()
-            page = "meTop"
+            gw.snapshot = comicHomeSnap()
+            page = "afterClose"
         }
         gw.onTap = { id ->
             when (id) {
+                201 -> { gw.snapshot = myTopSnap(); page = "meTop" }
                 101 -> { gw.snapshot = settingsSnap(); page = "settings" }
                 30 -> { gw.snapshot = changeSnap(false); page = "change" }
                 60 -> { gw.snapshot = changeSnap(true); page = "changeToast" }
@@ -554,16 +611,28 @@ class ClaimFlowTest {
     }
 
     @Test
-    fun `closing popup but landing on login page fails AUTO_LOGIN_NOT_DETECTED without form fallback`() {
+    fun `mine page still shows login prompt after popup close fails AUTO_LOGIN_NOT_DETECTED at settings stage`() {
         val h = Harness(loginPageSnap())
-        wirePopupSite(h, afterClose = { loginPageSnap() })
+        wirePopupSite(h, onMineTab = { loggedOutSnap() })
         val out = h.run()
         assertEquals(ClaimResult.FAILED, out.result)
         assertEquals(FailureType.AUTO_LOGIN_NOT_DETECTED, out.failureType)
+        assertEquals("步骤应归属进入我的页后的阶段，不是 AWAIT_DISTRIBUTION", "OPEN_SETTINGS", out.failureStep)
+        assertTrue("错误文案应写明进入我的页后未检测到已登录态，实际=${out.errorMessage}",
+            out.errorMessage?.contains("进入我的页后未检测到已登录态") == true)
+        assertTrue("错误文案应带 page=我的，实际=${out.errorMessage}", out.errorMessage?.contains("page=我的") == true)
         assertTrue("默认不回退登录表单，不填登录账号密码", h.gateway.typed.isEmpty())
+        assertTrue("应已点击底部「我的」去核对登录态", h.gateway.tapped.contains(201))
+        assertFalse("未登录时不应继续点系统设置", h.gateway.tapped.contains(101))
         assertEquals(1, h.repo.failed.size)
         assertEquals("QMJU872", h.repo.failed.single().username)
         assertNull(h.repo.failed.single().password)
+        assertEquals("OPEN_SETTINGS", h.repo.failed.single().failureStep)
+        val logSteps = h.logs.entries.map { it.step }
+        assertTrue(logSteps.contains("CLAIM_POPUP_CLOSE"))
+        assertTrue(logSteps.contains("CLAIM_OPEN_MINE"))
+        assertTrue(logSteps.contains("CLAIM_AUTO_LOGIN_CHECK"))
+        assertTrue(h.logs.entries.none { it.step == "AWAIT_DISTRIBUTION" && it.message.contains("AUTO_LOGIN_NOT_DETECTED") })
     }
 
     @Test
@@ -595,29 +664,30 @@ class ClaimFlowTest {
     }
 
     @Test
-    fun `residual logged in state without popup logs out reloads and then claims new account`() {
-        val h = Harness(myTopSnap())
+    fun `residual logged in state without popup enters mine checks logs out reloads and then claims new account`() {
+        // V1.03：首页/漫画页没有登录标志，残留登录态必须先点底部「我的」进入我的页再判断
+        val h = Harness(comicHomeSnap())
         wirePopupSite(h)
         var loadCount = 0
         val gw = h.gateway
         gw.onLoad = {
             loadCount++
-            if (loadCount == 1) {
-                // 首次打开：上次失败残留的旧账号登录态，无弹窗
-                gw.snapshot = myTopSnap()
+            gw.snapshot = if (loadCount == 1) {
+                // 首次打开：漫画首页 + 上次失败残留的旧账号登录态（页面本身无登录标志），无弹窗
+                comicHomeSnap()
             } else {
                 // 退出后重新打开：收到新的注册成功弹窗
-                gw.snapshot = popupSnap()
+                popupSnap()
             }
         }
-        // 首次加载网关快照就是残留登录态，setTimeout 宽限后进入退出归一化
-        var page = "meTop"
+        var page = "comicHome"
         gw.onTap = { id ->
             when (id) {
+                201 -> { gw.snapshot = myTopSnap(); page = "meTop" }
+                10 -> { gw.snapshot = comicHomeSnap(); page = "afterClose" }
                 101 -> { gw.snapshot = settingsSnap(); page = "settings" }
                 30 -> { gw.snapshot = changeSnap(false); page = "change" }
                 60 -> { gw.snapshot = changeSnap(true); page = "changeToast" }
-                10 -> { gw.snapshot = myTopSnap(); page = "meTop" }
                 104 -> { gw.snapshot = loggedOutSnap(); page = "loggedOut" }
             }
         }
@@ -634,11 +704,12 @@ class ClaimFlowTest {
             }
         }
         val out = h.run()
-        assertEquals(ClaimResult.SUCCESS, out.result)
+        assertEquals("type=${out.failureType} step=${out.failureStep} msg=${out.errorMessage}", ClaimResult.SUCCESS, out.result)
         assertEquals("QMJU872", out.account)
         assertTrue("残留登录态应先退出再重新加载站点", loadCount >= 2)
+        assertTrue("首页无登录标志时应先点底部「我的」确认残留登录态", gw.tapped.contains(201))
         assertTrue("退出残留旧登录态应使用页面级退出登录", gw.tapped.contains(104))
-        assertTrue(h.logs.entries.any { it.step == "PREPARE" && it.message.contains("残留登录态") })
+        assertTrue(h.logs.entries.any { it.step == "PREPARE" && it.message.contains("进入我的页核对残留登录态") })
         assertEquals(1, h.repo.success.size)
     }
 }

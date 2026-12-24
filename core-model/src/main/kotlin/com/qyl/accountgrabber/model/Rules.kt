@@ -58,8 +58,8 @@ data class ClaimChangePasswordRules(
 
 @Serializable
 data class ClaimAutoLoginRules(
-    val loggedInMarkers: List<String> = listOf("退出登录", "系统设置", "任务中心"),
-    val loggedOutMarkers: List<String> = listOf("请登录", "密码登录", "账号登录"),
+    val loggedInMarkers: List<String> = listOf("退出登录", "系统设置"),
+    val loggedOutMarkers: List<String> = listOf("请登录", "密码：请登录", "密码登录", "账号登录"),
 )
 
 @Serializable

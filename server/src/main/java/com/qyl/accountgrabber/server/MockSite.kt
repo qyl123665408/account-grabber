@@ -445,11 +445,12 @@ class MockSite(private val state: MockState) {
         return redirect("/mock/uni/me", s.id, isNew)
     }
 
-    // ---------------- popup 变体（计划书 1.02：打开即自动登录并弹注册成功弹窗） ----------------
+    // ---------------- popup 变体（计划书 1.03：打开自动登录并弹注册成功弹窗，关闭后回漫画首页） ----------------
     // 特征：登录页不操作；页面加载后自动登录并弹出“您已成功注册”弹窗（账号/密码/请截图保存/我已截图），
-    // 弹窗右上角是纯图标小叉（无文字，aria 可选）；关闭后已在“我的”页；
-    // 我的→系统设置→密码修改；“修改账户密码”页只有只读账号框+两个无标签密码框+确认修改；
-    // 提交成功显示瞬时“修改成功”浮层；退出只走我的页底部“退出登录”（JS confirm）。
+    // 弹窗右上角是纯图标小叉（无文字，aria 可选）；关闭后落在“漫画”首页（标题 漫画，只有底部首页/我的导航，无登录标志）；
+    // 点击底部“我的”才进入我的页（系统设置/退出登录）；我的→系统设置→密码修改；
+    // “修改账户密码”页只有只读账号框+两个无标签密码框+确认修改；提交成功显示瞬时“修改成功”浮层；
+    // 退出只走我的页底部“退出登录”（JS confirm）。
 
     private val popupCss = ".uni-popup{position:fixed;left:0;right:0;top:0;bottom:0;margin:auto;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:999}" +
         ".popup-box{position:relative;width:78%;max-width:560px;background:#fff;border-radius:14px;padding:34px 22px 22px;text-align:center;box-shadow:0 8px 30px rgba(0,0,0,.25)}" +
@@ -528,6 +529,21 @@ class MockSite(private val state: MockState) {
         return "$profile$cells$logoutBlock$tabbar<div class=\"note\">sessionId: ${s.id}</div>"
     }
 
+    private fun popupComicBody(s: MockState.Session): String {
+        val tabbar = """<nav class="tabbar"><a class="active" href="/mock/popup">首页</a><a href="/mock/popup/me">我的</a></nav>"""
+        return """
+            <div class="header"><span class="title">漫画</span></div>
+            <div style="padding:16px">
+              <div class="reg-title" style="text-align:left">热门漫画</div>
+              <div style="height:150px;background:#eee;border-radius:12px;margin-bottom:12px"></div>
+              <div class="reg-title" style="text-align:left">最近更新</div>
+              <div style="height:150px;background:#f2f2f2;border-radius:12px"></div>
+            </div>
+            $tabbar
+            <div class="note">sessionId: ${s.id}</div>
+        """.trimIndent()
+    }
+
     private fun popupCloseHtml(): String {
         if (state.popupClose == "none") return ""
         val aria = if (state.popupClose == "aria") " aria-label=\"关闭\"" else ""
@@ -561,8 +577,8 @@ class MockSite(private val state: MockState) {
             if (s.loggedIn) return html(Response.Status.OK, popupPage("我的", popupMyBody(s, true)), s.id, isNew)
             return html(Response.Status.OK, popupPage("登录", popupLoginForm(s, null)), s.id, isNew)
         }
-        // 已有登录态（残留登录 / 改密后回退到根页面）→ 我的页，不再弹新账号弹窗
-        if (s.loggedIn) return html(Response.Status.OK, popupPage("我的", popupMyBody(s, true)), s.id, isNew)
+        // 已有登录态 → 漫画首页（没有登录标志）；如需判断登录态要先点底部「我的」
+        if (s.loggedIn) return html(Response.Status.OK, popupPage("漫画", popupComicBody(s)), s.id, isNew)
         if (!s.issued) {
             val issued = state.tryIssue(s)
             if (!issued) return html(Response.Status.OK, popupPage("登录", popupLoginForm(s, "暂无可领取账号，请稍后再试")), s.id, isNew)
@@ -570,10 +586,9 @@ class MockSite(private val state: MockState) {
                 s.loggedIn = true
                 s.password = s.initialPassword
             }
-            val base = if (state.autoLogin) popupMyBody(s, true) else popupLoginForm(s, null)
-            val body = "$base${popupOverlayHtml(s)}"
-            val title = if (state.autoLogin) "我的" else "登录"
-            return html(Response.Status.OK, popupPage(title, body), s.id, isNew)
+            // 弹窗浮在漫画首页上；点小叉关闭后停在漫画首页（不显示退出登录/系统设置）
+            val body = "${popupComicBody(s)}${popupOverlayHtml(s)}"
+            return html(Response.Status.OK, popupPage("漫画", body), s.id, isNew)
         }
         // 已分发但未自动登录（autoLogin=false 且弹窗已关）→ 登录页
         return html(Response.Status.OK, popupPage("登录", popupLoginForm(s, null)), s.id, isNew)

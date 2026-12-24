@@ -235,21 +235,31 @@ object PopupRecognizer {
         return snap.nodes.any { it.visible && !it.editable && containsAny(it.text, markers) }
     }
 
-    /** 自动登录态判定（计划书 1.02）：有登录后标志（退出登录/系统设置/任务中心），无未登录提示、无登录密码框 */
+    private fun visibleText(snap: PageSnapshot): String = buildString {
+        append(snap.pageText)
+        append(' ')
+        append(snap.nodes.filter { it.visible && !it.editable }.joinToString(" ") { it.text })
+    }
+
+    /** 自动登录态判定（计划书 1.03）：仅在「我的」页调用；有退出登录/系统设置等已登录标志，无未登录提示、无登录密码框 */
     fun isAutoLoggedIn(snap: PageSnapshot, rules: Rules): Boolean {
         val pwdInputs = passwordInputs(snap)
         if (pwdInputs.isNotEmpty()) return false
         val loginPwd = FieldAssociator.findInput(snap, rules.login.passwordLabels, rules = rules.normalize)
-        val text = buildString {
-            append(snap.pageText)
-            append(' ')
-            append(snap.nodes.filter { it.visible && !it.editable }.joinToString(" ") { it.text })
-        }
+        val text = visibleText(snap)
         if (containsAny(text, rules.claim.autoLogin.loggedOutMarkers)) return false
         val hasMarker = containsAny(text, rules.claim.autoLogin.loggedInMarkers)
         if (!hasMarker) return false
         // 避免把“退出登录/登录”等登录入口所在登录页误判为已登录：存在登录密码框即不算
         if (loginPwd != null && loginPwd.inViewport && !loginPwd.obscured) return false
         return true
+    }
+
+    /** 「我的」页明确未登录：出现请登录文案、登录入口或登录密码框 */
+    fun isLoggedOutOnMine(snap: PageSnapshot, rules: Rules): Boolean {
+        if (passwordInputs(snap).isNotEmpty()) return true
+        val loginPwd = FieldAssociator.findInput(snap, rules.login.passwordLabels, rules = rules.normalize)
+        if (loginPwd != null && loginPwd.inViewport && !loginPwd.obscured) return true
+        return containsAny(visibleText(snap), rules.claim.autoLogin.loggedOutMarkers)
     }
 }

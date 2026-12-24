@@ -217,6 +217,16 @@ class PopupRecognizerTest {
             pageText = "mock_user_001 密码：****** 任务中心 系统设置 退出登录 首页 我的",
         )
         assertTrue(PopupRecognizer.isAutoLoggedIn(loggedIn, Rules()))
+        assertFalse("已登录我的页不是未登录状态", PopupRecognizer.isLoggedOutOnMine(loggedIn, Rules()))
+        val comicHome = snap(
+            listOf(
+                node(1, text = "首页", tag = "a", clickable = true, inBar = true, x = 0f, y = 1850f, w = 540f, h = 56f),
+                node(2, text = "我的", tag = "a", clickable = true, inBar = true, x = 540f, y = 1850f, w = 540f, h = 56f),
+            ),
+            pageText = "漫画 热门漫画 最近更新 首页 我的",
+        )
+        assertFalse("漫画首页没有任何登录标志，不能判定已登录", PopupRecognizer.isAutoLoggedIn(comicHome, Rules()))
+        assertFalse("漫画首页无登录标志也不能当我的页未登录失败", PopupRecognizer.isLoggedOutOnMine(comicHome, Rules()))
         val loggedOutSameMenu = snap(
             listOf(
                 node(1, text = "请登录", x = 40f, y = 120f),
@@ -226,6 +236,15 @@ class PopupRecognizerTest {
             pageText = "请登录 密码：请登录 系统设置 任务中心 首页 我的",
         )
         assertFalse("未登录我的页也带系统设置/任务中心，但有请登录就不算已登录", PopupRecognizer.isAutoLoggedIn(loggedOutSameMenu, Rules()))
+        assertTrue(PopupRecognizer.isLoggedOutOnMine(loggedOutSameMenu, Rules()))
+        val loggedOutTaskOnly = snap(
+            listOf(
+                node(1, text = "任务中心", x = 40f, y = 300f),
+                node(2, text = "我的", tag = "a", clickable = true, inBar = true, x = 900f, y = 1850f, w = 180f, h = 56f),
+            ),
+            pageText = "任务中心 首页 我的",
+        )
+        assertFalse("只有任务中心、没有退出登录/系统设置，不能判定已登录", PopupRecognizer.isAutoLoggedIn(loggedOutTaskOnly, Rules()))
         val withPwd = snap(
             loggedIn.nodes + node(4, tag = "input", type = "password", editable = true, x = 80f, y = 500f, w = 900f, h = 50f),
             pageText = loggedIn.pageText,

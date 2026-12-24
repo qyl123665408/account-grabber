@@ -47,6 +47,46 @@ class RulesMigrationTest {
         assertEquals(migrated, already)
     }
 
+    @Test fun oldTaskCenterMarkerIsRemovedAndCustomMarkersPreserved() {
+        val old = Rules(claim = com.qyl.accountgrabber.model.ClaimRules(
+            autoLogin = com.qyl.accountgrabber.model.ClaimAutoLoginRules(
+                loggedInMarkers = listOf("任务中心", "我的安全中心", "退出登录"),
+                loggedOutMarkers = listOf("请登录", "密码登录", "账号登录"),
+            ),
+        ))
+        val migrated = RulesCodec.migrate(old)
+        assertEquals(listOf("我的安全中心", "退出登录"), migrated.claim.autoLogin.loggedInMarkers)
+        assertEquals(listOf("请登录", "密码：请登录", "密码登录", "账号登录"), migrated.claim.autoLogin.loggedOutMarkers)
+        // 写回文件后再次加载不再变化
+        val file = Files.createTempFile("rules-auto-login", ".json").toFile()
+        try {
+            file.writeText(RulesCodec.encode(old), Charsets.UTF_8)
+            val loaded = RulesStore(file).load()
+            assertEquals(listOf("我的安全中心", "退出登录"), loaded.claim.autoLogin.loggedInMarkers)
+            assertEquals(loaded, RulesStore(file).load())
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test fun taskCenterOnlyLoggedInMarkersFallsBackToDefaultMarkers() {
+        val old = Rules(claim = com.qyl.accountgrabber.model.ClaimRules(
+            autoLogin = com.qyl.accountgrabber.model.ClaimAutoLoginRules(
+                loggedInMarkers = listOf("任务中心"),
+            ),
+        ))
+        val migrated = RulesCodec.migrate(old)
+        assertEquals(listOf("退出登录", "系统设置"), migrated.claim.autoLogin.loggedInMarkers)
+        assertFalse(migrated.claim.autoLogin.loggedInMarkers.contains("任务中心"))
+    }
+
+    @Test fun defaultAutoLoginMarkersExcludeTaskCenter() {
+        val def = RulesCodec.defaultRules()
+        assertEquals(listOf("退出登录", "系统设置"), def.claim.autoLogin.loggedInMarkers)
+        assertEquals(listOf("请登录", "密码：请登录", "密码登录", "账号登录"), def.claim.autoLogin.loggedOutMarkers)
+        assertFalse(def.claim.autoLogin.loggedInMarkers.contains("任务中心"))
+    }
+
     @Test fun defaultRulesStayUnchangedAfterMigrate() {
         val def = RulesCodec.defaultRules()
         assertEquals(def, RulesCodec.migrate(def))
