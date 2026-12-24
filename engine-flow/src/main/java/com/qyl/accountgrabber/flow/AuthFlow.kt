@@ -286,6 +286,7 @@ class AuthFlow(
         val deadline = time.now() + timeoutMs.coerceAtLeast(2000)
         val scrollAttempts = mutableMapOf<String, Int>()
         val nodeScrollAttempts = mutableMapOf<String, Int>()
+        val domClickAttempts = mutableMapOf<String, Int>()
         val meClickedSigs = mutableSetOf<String>()
         var backCount = 0
         var policySet = false
@@ -339,18 +340,52 @@ class AuthFlow(
                         pause(pollMs)
                         continue
                     }
-                    log("CLAIM_LOGOUT", "点击页面级退出入口：${AuthRecognizer.safeTextOf(pageLogout)}")
-                    lastLogoutClickAt = now
-                    tap(pageLogout.id)
-                    val after = waitFor(2500) { s ->
-                        AuthRecognizer.isLoggedOut(s, rules) ||
-                            AuthRecognizer.dialogConfirmButton(s, rules).node != null
+                    if (pageLogout.obscured) {
+                        // V1.07：真实站点退出按钮在视口内、可点击，但中心点被透明层/固定浮层盖住（obs=true），
+                        // 坐标触摸会落到遮挡层上；改用 JS DOM click() 直接触发按钮的 click 监听（事件仍会冒泡到父容器）。
+                        val key = "${signature(snap)}#${pageLogout.id}"
+                        val domTries = domClickAttempts[key] ?: 0
+                        if (domTries < 2) {
+                            domClickAttempts[key] = domTries + 1
+                            lastLogoutClickAt = now
+                            log(
+                                "CLAIM_LOGOUT",
+                                "退出入口在视口内但被遮挡（遮挡物=${pageLogout.obscuredBy.ifEmpty { "未知" }}），改用 DOM 点击：${AuthRecognizer.safeTextOf(pageLogout)}（第 ${domTries + 1} 次）",
+                            )
+                            val clicked = try {
+                                gateway.tapNode(pageLogout.id, fallbackClick = true)
+                            } catch (c: CancellationException) {
+                                throw c
+                            } catch (_: Throwable) {
+                                null
+                            }
+                            if (clicked?.ok != true) {
+                                log("CLAIM_LOGOUT", "DOM 点击未执行：${clicked?.error ?: "null"}")
+                            }
+                            val after = waitFor(3000) { s ->
+                                AuthRecognizer.isLoggedOut(s, rules) ||
+                                    AuthRecognizer.dialogConfirmButton(s, rules).node != null
+                            }
+                            if (after != null && AuthRecognizer.isLoggedOut(after, rules)) return true
+                            if (after != null && AuthRecognizer.dialogConfirmButton(after, rules).node != null) continue
+                            pause(600)
+                            continue
+                        }
+                        // 两次 DOM 点击仍未确认退出 → 继续走下面的滚动/兜底，最终超时会带遮挡物诊断
+                    } else {
+                        log("CLAIM_LOGOUT", "点击页面级退出入口：${AuthRecognizer.safeTextOf(pageLogout)}")
+                        lastLogoutClickAt = now
+                        tap(pageLogout.id)
+                        val after = waitFor(2500) { s ->
+                            AuthRecognizer.isLoggedOut(s, rules) ||
+                                AuthRecognizer.dialogConfirmButton(s, rules).node != null
+                        }
+                        if (after != null && AuthRecognizer.isLoggedOut(after, rules)) return true
+                        if (after != null && AuthRecognizer.dialogConfirmButton(after, rules).node != null) continue
+                        // 未确认退出时给页面留出提交/跳转时间，再重新取快照判断
+                        pause(600)
+                        continue
                     }
-                    if (after != null && AuthRecognizer.isLoggedOut(after, rules)) return true
-                    if (after != null && AuthRecognizer.dialogConfirmButton(after, rules).node != null) continue
-                    // 未确认退出时给页面留出提交/跳转时间，再重新取快照判断
-                    pause(600)
-                    continue
                 }
                 val sig = signature(snap)
                 val meTab = AuthRecognizer.findMeTab(snap)
@@ -514,7 +549,9 @@ class AuthFlow(
         return buildString {
             append("；诊断：命中=${hits.size}")
             hits.take(2).forEach { n ->
-                append(" [vp=${n.inViewport},dlg=${n.inDialog},obs=${n.obscured},clk=${n.clickable},y=${n.rect.centerY.toInt()}]")
+                append(" [vp=${n.inViewport},dlg=${n.inDialog},obs=${n.obscured},clk=${n.clickable},y=${n.rect.centerY.toInt()}")
+                if (n.obscured && n.obscuredBy.isNotEmpty()) append(",by=${n.obscuredBy.take(80)}")
+                append("]")
             }
             if (hits.isEmpty()) append(" 文本含退出=${snap.pageText.contains("退出")}")
             append(" 可滚动目标=${target?.id ?: -1}")

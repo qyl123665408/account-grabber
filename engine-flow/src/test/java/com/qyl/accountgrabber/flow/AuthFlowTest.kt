@@ -28,10 +28,12 @@ class AuthFlowTest {
     private class FakeGateway(initial: PageSnapshot) : PageGateway {
         var snapshot: PageSnapshot = initial
         val tapped = mutableListOf<Int>()
+        val fallbackTapped = mutableListOf<Int>()
         val typed = mutableListOf<Pair<Int, String>>()
         val dialogModes = mutableListOf<String>()
         val softCalls = mutableListOf<String>()
         var onTap: (Int) -> Unit = {}
+        var onFallbackTap: (Int) -> Unit = {}
         var scrollSupported = false
         var scrollNodeSupported = false
         val scrollNodeCalls = mutableListOf<Int>()
@@ -45,10 +47,13 @@ class AuthFlowTest {
         override suspend fun snapshot(): PageSnapshot = snapshot
         override suspend fun waitForText(keywords: List<String>, timeoutMs: Long): WaitResult = WaitResult(matched = false)
         override suspend fun tapNode(nodeId: Int, fallbackClick: Boolean): TapResult {
-            if (!fallbackClick) {
-                tapped += nodeId
-                onTap(nodeId)
+            if (fallbackClick) {
+                fallbackTapped += nodeId
+                onFallbackTap(nodeId)
+                return TapResult(ok = true, method = "click")
             }
+            tapped += nodeId
+            onTap(nodeId)
             return TapResult(ok = true, method = "touch")
         }
         override suspend fun typeInto(nodeId: Int, value: String): Boolean {
@@ -548,6 +553,38 @@ class AuthFlowTest {
         assertEquals(listOf(22), gw.scrollNodeCalls)
         assertFalse("直接滚入视口成功时不应再盲滚到底部", gw.softCalls.contains("scrollToBottom"))
         assertEquals(listOf(22), gw.tapped)
+    }
+
+    @Test
+    fun `logoutForClaim dom-clicks exact logout button that is in viewport but obscured by overlay`() {
+        // V1.07 回归：真实站点失败诊断 命中=1 [vp=true,dlg=false,obs=true,clk=true]，退出按钮在视口内
+        // 且可点击，但中心点被别的元素盖住。此时不能继续盲滚/空等，直接用 DOM click() 触发退出。
+        val time = FakeTime()
+        val meTop = snap(
+            listOf(
+                node(20, text = "mock_user_001", x = 40f, y = 120f),
+                node(21, text = "系统设置 ›", tag = "a", className = "cell", clickable = true, x = 0f, y = 600f, w = 1080f, h = 56f),
+                node(22, text = "退出登录", tag = "button", clickable = true, x = 80f, y = 1200f, w = 920f, h = 52f)
+                    .copy(obscured = true, obscuredBy = "div.uni-mask[pos=fixed,z=999,pe=auto,txt=]"),
+                node(23, text = "我的", tag = "a", clickable = true, x = 900f, y = 1800f, w = 180f, h = 56f, inBar = true),
+            ),
+            pageText = "mock_user_001 密码 ****** 任务中心 系统设置 加入代理 退出登录 首页 我的",
+        ).copy(finalUrl = "https://demo.example/user/index", title = "帐号")
+        val loggedOut = snap(
+            listOf(
+                node(80, text = "请登录", x = 40f, y = 120f),
+                node(23, text = "我的", tag = "a", clickable = true, x = 900f, y = 1800f, w = 180f, h = 56f, inBar = true),
+            ),
+            pageText = "请登录 密码：请登录 我的",
+        ).copy(finalUrl = "https://demo.example/loggedout", title = "登录")
+        val gw = FakeGateway(meTop)
+        gw.onFallbackTap = { id -> if (id == 22) gw.snapshot = loggedOut }
+        val flow = newFlow(gw, time)
+        val ok = kotlinx.coroutines.runBlocking { flow.logoutForClaim(timeoutMs = 9000, normalizeBeforeLogout = true) }
+        assertTrue("被遮挡的精确退出按钮应通过 DOM click 成功退出", ok)
+        assertEquals("应走 DOM click 而不是被遮挡层拦截的触摸坐标", listOf(22), gw.fallbackTapped)
+        assertTrue("不应再浪费触摸点击", gw.tapped.isEmpty())
+        assertFalse("视口内退出按钮不应先盲滚到底部", gw.softCalls.contains("scrollToBottom"))
     }
 
     @Test

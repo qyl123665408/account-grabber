@@ -124,15 +124,25 @@ object DomScripts {
       }
       return false;
     }
-    function isObscured(el, r){
+    // 返回遮挡中心点的最上层元素摘要；未遮挡返回空串（真实站点退出按钮在视口内但可能被透明层/固定栏盖住）
+    function obscurerOf(el, r){
       try {
         var cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-        if (cx < 0 || cy < 0 || cx > winW || cy > winH) return false;
+        if (cx < 0 || cy < 0 || cx > winW || cy > winH) return '';
         var top = document.elementFromPoint(cx, cy);
-        if (!top) return false;
-        if (top === el || el.contains(top) || top.contains(el)) return false;
-        return true;
-      } catch (e) { return false; }
+        if (!top) return '';
+        if (top === el || el.contains(top) || top.contains(el)) return '';
+        var tg = String(top.tagName || '').toLowerCase();
+        var idPart = top.id ? ('#' + String(top.id)) : '';
+        var clsPart = '';
+        var clsRaw = String(top.getAttribute('class') || '').trim();
+        if (clsRaw) clsPart = '.' + clsRaw.split(/\s+/).slice(0, 2).join('.');
+        var cs = null;
+        try { cs = window.getComputedStyle(top); } catch (e2) {}
+        var txt = norm(top.innerText || top.textContent || '').slice(0, 16);
+        return (tg + idPart + clsPart + '[pos=' + (cs ? cs.position : '') + ',z=' + (cs ? cs.zIndex : '') +
+          ',pe=' + (cs ? cs.pointerEvents : '') + ',txt=' + txt + ']').slice(0, 140);
+      } catch (e) { return ''; }
     }
     function isSemanticClickable(tag, role, cls, cs, el){
       if (tag === 'button' || tag === 'a' || tag === 'input' || tag === 'textarea' || tag === 'select') return true;
@@ -203,6 +213,7 @@ object DomScripts {
       if (!rawText && !editable && !label && !allClickable && !iconCandidate) continue;
       var inViewport = (r.bottom > 0 && r.right > 0 && r.top < winH && r.left < winW);
       var disabled = (el.disabled === true) || (el.getAttribute('aria-disabled') === 'true');
+      var obscuredBy = (inViewport && (editable || rawText.length > 0 || label.length > 0)) ? obscurerOf(el, r) : '';
       registry.push(el);
       nodes.push({
         id: id++,
@@ -216,7 +227,8 @@ object DomScripts {
         inDialog: inDlg,
         clickable: allClickable,
         clipped: inViewport ? isClipped(el, r) : false,
-        obscured: (inViewport && (editable || rawText.length > 0 || label.length > 0)) ? isObscured(el, r) : false,
+        obscured: obscuredBy !== '',
+        obscuredBy: obscuredBy,
         inBar: inBar(el),
         rect: { x: r.left, y: r.top, width: r.width, height: r.height },
         visible: true,

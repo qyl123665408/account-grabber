@@ -318,14 +318,20 @@ object AuthRecognizer {
         val vh = viewportH(snap)
         data class S(val n: PageNode, val score: Int)
         val cands = snap.nodes.filter { n ->
-            if (!n.visible || !n.enabled || n.editable || n.obscured) return@filter false
-            val t = AuthTexts.compact(textOf(n))
+            if (!n.visible || !n.enabled || n.editable) return@filter false
+            val raw = textOf(n)
+            val t = AuthTexts.compact(raw)
             if (t.isEmpty() || t.length > 16) return@filter false
             if (t == "退出" || t == "注销") return@filter false
-            if (AuthTexts.isForbidden(textOf(n))) return@filter false
-            if (!words.any { w -> t == w || t.contains(w) }) return@filter false
+            if (AuthTexts.isForbidden(raw)) return@filter false
+            val exact = words.any { w -> t == w }
+            if (!exact && !words.any { w -> t.contains(w) }) return@filter false
+            val clickable = isClickableLike(n)
             // 弹层内只接受可点击的精确退出按钮：既避免把弹层标题当按钮，也兼容整页被误判成弹层或确认弹层按钮
-            if (n.inDialog && !(isClickableLike(n) && words.any { w -> t == w })) return@filter false
+            if (n.inDialog && !(clickable && exact)) return@filter false
+            // V1.07：真实站点退出按钮在视口内、可点击，但中心点被透明层/固定浮层盖住（obs=true）。
+            // 仍返回该节点，由 AuthFlow 改用 DOM click() 直接触发，绕过遮挡物的触摸拦截。
+            if (n.obscured && !(exact && clickable && n.inViewport && !n.clipped && !n.inBar)) return@filter false
             true
         }.map { n ->
             var sc = 0
@@ -334,6 +340,7 @@ object AuthRecognizer {
             if (isClickableLike(n)) sc += 10
             if (n.inBar) sc -= 10
             if (n.inDialog) sc -= 5
+            if (n.obscured) sc -= 10
             S(n, sc)
         }.sortedWith(compareByDescending<S> { it.score }.thenByDescending { it.n.rect.y }.thenBy { it.n.id })
         val top = cands.firstOrNull() ?: return null

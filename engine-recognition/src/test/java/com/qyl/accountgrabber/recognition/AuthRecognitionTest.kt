@@ -227,6 +227,20 @@ class AuthRecognitionTest {
     }
 
     @Test
+    fun `page logout accepts exact clickable obscured button in viewport`() {
+        // V1.07 回归：真实站点退出按钮命中=1，vp=true/clk=true 但 obs=true；应返回节点交给 DOM click 兜底
+        val masked = node(7, text = "退出登录", tag = "uni-button", clickable = true, x = 80f, y = 1200f, w = 920f, h = 56f)
+            .copy(obscured = true, obscuredBy = "div.uni-mask[pos=fixed,z=999,pe=auto,txt=]")
+        val pick = AuthRecognizer.findPageLogout(snap(listOf(masked)), rules)
+        assertNotNull(pick)
+        assertEquals(7, pick!!.id)
+        assertTrue(pick.obscured)
+        // 不可点击的文字 / 视口外节点即使被遮挡也不能作为页面级退出
+        assertNull(AuthRecognizer.findPageLogout(snap(listOf(masked.copy(clickable = false, tag = "div"))), rules))
+        assertNull(AuthRecognizer.findPageLogout(snap(listOf(masked.copy(inViewport = false))), rules))
+    }
+
+    @Test
     fun `logout target anywhere finds offscreen clickable logout and never picks switch account`() {
         val switchCell = node(1, text = "更换帐号 ›", tag = "a", clickable = true, x = 0f, y = 300f, w = 1080f, h = 56f)
         val offscreen = node(2, text = "退出登录", tag = "uni-button", clickable = true, x = 80f, y = 2300f, w = 920f, h = 56f, inViewport = false)

@@ -35,6 +35,8 @@ data class PageNode(
     val clipped: Boolean = false,
     /** 视口内中心点被其他元素遮挡 */
     val obscured: Boolean = false,
+    /** 遮挡物摘要（tag#id.class[pos,z-index,pointer-events,text]），退出失败诊断用 */
+    val obscuredBy: String = "",
     /** 位于 header/nav/footer/顶栏/底栏/tabbar 等导航条容器内 */
     val inBar: Boolean = false,
     val rect: PageRect = PageRect(),
