@@ -42,6 +42,7 @@ data class AppConfig(
     val claimPopupCloseOcrFallback: Boolean = true,
     val claimAllowLoginFormFallback: Boolean = false,
     val claimNormalizeBeforeLogout: Boolean = true,
+    /** V1.012 起已停用（界面不再显示）：改密成功立即落库才是主保障；仅保留数据库列与配置字段兼容旧库 */
     val claimPersistPopupDraft: Boolean = false,
     // V1.1 / V1.2 检查更新
     val updateCheckEnabled: Boolean = true,

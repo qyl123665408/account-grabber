@@ -34,7 +34,10 @@ internal object AttemptSettlementPolicy {
         backoff: BackoffPolicy = BackoffPolicy(),
     ): AttemptSettlement {
         if (outcome.result == ClaimResult.SUCCESS) {
-            val clearOnEnd = cfg.clearSlotOnTaskEnd
+            // V1.012：改密成功即账号成功。退出登录清理失败（needSessionReset）时先清槽位会话兜底；
+            // 清会话失败才关闭页面（保留 Profile/Cookie）；等待仍按成功 210 秒从清理/关页完成时刻起算。
+            val needResetOnSuccess = outcome.needSessionReset
+            val clearOnEnd = cfg.clearSlotOnTaskEnd || needResetOnSuccess
             val cleared = if (clearOnEnd) {
                 try {
                     clearSession()
@@ -44,7 +47,8 @@ internal object AttemptSettlementPolicy {
             } else {
                 false
             }
-            val closed = if (!clearOnEnd) {
+            val shouldClose = !clearOnEnd || (needResetOnSuccess && !cleared)
+            val closed = if (shouldClose) {
                 try {
                     closePage()
                 } catch (_: Throwable) {
@@ -58,7 +62,7 @@ internal object AttemptSettlementPolicy {
             return AttemptSettlement(
                 success = true,
                 isNoDistribution = false,
-                needSessionReset = false,
+                needSessionReset = needResetOnSuccess,
                 sessionCleared = cleared,
                 pageClosed = closed,
                 settledAt = settledAt,

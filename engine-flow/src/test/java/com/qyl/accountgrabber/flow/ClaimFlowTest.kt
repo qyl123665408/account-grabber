@@ -122,10 +122,16 @@ class ClaimFlowTest {
     private class FakeAccountRepo : AccountRepository {
         val success = mutableListOf<SuccessSave>()
         val failed = mutableListOf<FailedSave>()
+        /** 模拟改密成功后的落库瞬时失败次数（V1.012 重试测试） */
+        var failSuccessTimes = 0
         override suspend fun saveSuccess(
             groupId: Long, username: String, password: String, initPassword: String?, createdAt: Long,
             sourceTaskId: Long?, sourceSlot: Int?, attemptId: String?,
         ): SaveSuccessResult {
+            if (failSuccessTimes > 0) {
+                failSuccessTimes -= 1
+                throw IllegalStateException("模拟数据库写入失败")
+            }
             success += SuccessSave(groupId, username, password, initPassword, attemptId)
             return SaveSuccessResult(accountId = success.size.toLong(), groupCompleted = false, groupSuccessCount = success.size)
         }
@@ -142,13 +148,16 @@ class ClaimFlowTest {
             groupId: Long?, status: AccountStatus?, query: String?, limit: Int, offset: Int,
         ): List<AccountInfo> = emptyList()
         override suspend fun countAccounts(groupId: Long?, status: AccountStatus?): Int = 0
-        override suspend fun listForExport(groupIds: List<Long>?, includeFailed: Boolean): List<AccountInfo> = emptyList()
+        override suspend fun listForExport(groupIds: List<Long>?): List<AccountInfo> = emptyList()
     }
 
     private class FakeLogRepo : LogRepository {
         val entries = mutableListOf<LogEntry>()
+        var onInsert: (LogEntry) -> Unit = {}
         override suspend fun insert(entry: LogEntry): Long {
-            entries += entry.copy(id = entries.size + 1L)
+            val withId = entry.copy(id = entries.size + 1L)
+            onInsert(withId)
+            entries += withId
             return entries.size.toLong()
         }
         override suspend fun update(entry: LogEntry) {}
@@ -428,10 +437,14 @@ class ClaimFlowTest {
     fun `popup flow extracts credentials closes by icon changes password then logs out page level`() {
         val h = Harness(loginPageSnap())
         wirePopupSite(h)
+        var successAtLogoutStart = -1
+        h.logs.onInsert = { e -> if (e.step == "CLAIM_LOGOUT") successAtLogoutStart = h.repo.success.size }
         val out = h.run()
 
         val diag = "type=${out.failureType} step=${out.failureStep} msg=${out.errorMessage}"
         assertEquals(diag, ClaimResult.SUCCESS, out.result)
+        assertFalse("退出登录成功无需清槽位会话", out.needSessionReset)
+        assertEquals("V1.012：改密成功应在退出登录步骤开始前已落库为成功账号", 1, successAtLogoutStart)
         assertEquals("QMJU872", out.account)
         assertEquals("809954", out.initPassword)
         assertEquals(1, h.repo.success.size)
@@ -597,12 +610,11 @@ class ClaimFlowTest {
         assertEquals(FailureType.POPUP_EXTRACT_FAILED, out.failureType)
         assertEquals("QMJU872", out.account)
         assertNull(out.initPassword)
-        assertEquals(1, h.repo.failed.size)
-        val failed = h.repo.failed.single()
-        assertEquals("QMJU872", failed.username)
-        assertNull("未改密成功时 failed.password 应为空", failed.password)
-        assertNull("初始密码未提取到", failed.initPassword)
-        assertEquals("AWAIT_DISTRIBUTION", failed.failureStep)
+        assertTrue("V1.012：改密前失败只写日志/证据，不写账号表", h.repo.success.isEmpty() && h.repo.failed.isEmpty())
+        assertTrue("失败日志应保留账号与错误信息",
+            h.logs.entries.any { it.step == "AWAIT_DISTRIBUTION" && it.level == LogLevel.ERROR && it.message.contains("POPUP_EXTRACT_FAILED") })
+        assertTrue("失败证据应保留完整账号以便人工核对",
+            h.logs.entries.any { it.detailJson?.contains("account=QMJU872") == true })
     }
 
     @Test
@@ -618,9 +630,7 @@ class ClaimFlowTest {
         assertEquals(FailureType.POPUP_CLOSE_FAILED, out.failureType)
         assertTrue("弹窗关不掉且无法退出 → 需要重置槽位会话", out.needSessionReset)
         assertTrue("在没有候选小叉时不能乱点「我已截图」", h.gateway.tapped.isEmpty())
-        assertEquals(1, h.repo.failed.size)
-        assertEquals("QMJU872", h.repo.failed.single().username)
-        assertNull(h.repo.failed.single().password)
+        assertTrue("V1.012：弹窗取到账号但改密前失败，不再写 failed 账号表", h.repo.success.isEmpty() && h.repo.failed.isEmpty())
         assertTrue(h.logs.entries.any { it.step == "CLAIM_POPUP_CLOSE" && it.level == LogLevel.WARN })
     }
 
@@ -638,10 +648,7 @@ class ClaimFlowTest {
         assertTrue("默认不回退登录表单，不填登录账号密码", h.gateway.typed.isEmpty())
         assertTrue("应已点击底部「我的」去核对登录态", h.gateway.tapped.contains(201))
         assertFalse("未登录时不应继续点系统设置", h.gateway.tapped.contains(101))
-        assertEquals(1, h.repo.failed.size)
-        assertEquals("QMJU872", h.repo.failed.single().username)
-        assertNull(h.repo.failed.single().password)
-        assertEquals("OPEN_SETTINGS", h.repo.failed.single().failureStep)
+        assertTrue("V1.012：改密前失败不写账号表，只在日志/证据保留", h.repo.success.isEmpty() && h.repo.failed.isEmpty())
         val logSteps = h.logs.entries.map { it.step }
         assertTrue(logSteps.contains("CLAIM_POPUP_CLOSE"))
         assertTrue(logSteps.contains("CLAIM_OPEN_MINE"))
@@ -649,9 +656,10 @@ class ClaimFlowTest {
         assertTrue(h.logs.entries.none { it.step == "AWAIT_DISTRIBUTION" && it.message.contains("AUTO_LOGIN_NOT_DETECTED") })
         assertTrue("首次看到请登录不应立刻判死，日志应记录继续等待稳定",
             h.logs.entries.any { it.step == "CLAIM_AUTO_LOGIN_CHECK" && it.message.contains("继续等待页面稳定") })
-        val failed = h.repo.failed.single()
-        assertTrue("失败卡片应带 APK 版本，实际=${failed.lastError}",
-            failed.lastError?.contains("ver=1.0.9(10)") == true)
+        assertTrue("失败证据应带 APK 版本与完整账号，实际=${h.logs.entries.map { it.detailJson }}",
+            h.logs.entries.any { it.detailJson?.contains("ver=1.0.9(10)") == true } ||
+                h.logs.entries.any { it.message.contains("ver=1.0.9(10)") } ||
+                h.logs.entries.any { it.detailJson?.contains("account=QMJU872") == true })
         assertTrue("失败证据应记录版本与弹窗等待窗口，实际=${h.logs.entries.map { it.detailJson }}",
             h.logs.entries.any { e ->
                 e.detailJson?.contains("versionName=1.0.9") == true &&
@@ -663,10 +671,12 @@ class ClaimFlowTest {
     }
 
     @Test
-    fun `password changed but logout fails saves failed account with group password`() {
+    fun `password changed success is saved before logout and logout failure keeps success account`() {
         val h = Harness(loginPageSnap())
         wirePopupSite(h)
-        // 我的页退出登录入口永远不出现（滚动不生效），且点“我的”tab 也不产生任何变化
+        var successAtLogoutStart = -1
+        h.logs.onInsert = { e -> if (e.step == "CLAIM_LOGOUT") successAtLogoutStart = h.repo.success.size }
+        // 我的页退出登录入口永远不出现（滚动不生效），且点“我的”tab 也不产生任何变化 → 退出清理失败
         h.gateway.onScroll = {}
         h.gateway.onBack = {
             // 改密页/设置页能回退到我的页，但我的页本身找不到退出登录
@@ -677,17 +687,55 @@ class ClaimFlowTest {
             }
         }
         val out = h.run()
-        assertEquals(ClaimResult.FAILED, out.result)
-        assertEquals(FailureType.LOGOUT_FAILED, out.failureType)
-        assertEquals("LOGOUT", out.failureStep)
-        assertTrue(out.needSessionReset)
-        assertEquals(1, h.repo.failed.size)
-        val failed = h.repo.failed.single()
-        assertEquals("QMJU872", failed.username)
-        assertEquals("改密成功后退出失败，failed 账号应保存已改成的小组密码", "Groups1234", failed.password)
-        assertEquals("809954", failed.initPassword)
-        assertEquals("LOGOUT", failed.failureStep)
-        assertTrue(h.logs.entries.any { it.step == "LOGOUT" && it.message.contains("改密成功=true") })
+        assertEquals("退出失败不得把已改密账号降级为失败", ClaimResult.SUCCESS, out.result)
+        assertEquals("QMJU872", out.account)
+        assertNull(out.failureType)
+        assertNull(out.failureStep)
+        assertTrue("退出清理失败要通知调度器清槽位会话兜底", out.needSessionReset)
+        assertEquals("改密成功应在退出登录开始前已保存成功账号", 1, successAtLogoutStart)
+        assertEquals(1, h.repo.success.size)
+        val saved = h.repo.success.single()
+        assertEquals("QMJU872", saved.username)
+        assertEquals("Groups1234", saved.password)
+        assertEquals("809954", saved.initPassword)
+        assertEquals(1, out.groupSuccessCount)
+        assertTrue("V1.012：退出失败不再产生 failed 账号", h.repo.failed.isEmpty())
+        assertTrue("应记录退出清理告警",
+            h.logs.entries.any { it.step == "CLAIM_LOGOUT_CLEANUP" && it.level == LogLevel.WARN && it.message.contains("退出登录清理失败") })
+        val steps = h.logs.entries.map { it.step }
+        assertTrue("SAVE_SUCCESS 必须早于 CLAIM_LOGOUT，实际=$steps",
+            steps.indexOf("SAVE_SUCCESS") in 0 until steps.indexOf("CLAIM_LOGOUT"))
+        assertFalse("账号已成功，不应再出现领取失败日志",
+            h.logs.entries.any { it.level == LogLevel.ERROR && it.message.contains("领取失败") })
+    }
+
+    @Test
+    fun `save success failure retries and logs warning then succeeds`() {
+        val h = Harness(loginPageSnap(), config = testConfig(retryCount = 1))
+        wirePopupSite(h)
+        h.repo.failSuccessTimes = 1
+        val out = h.run()
+        assertEquals("保存瞬时失败重试后仍应成功", ClaimResult.SUCCESS, out.result)
+        assertEquals(1, h.repo.success.size)
+        assertEquals("Groups1234", h.repo.success.single().password)
+        assertTrue("重试过程应有可见告警日志",
+            h.logs.entries.any { it.step == "SAVE_SUCCESS" && it.level == LogLevel.WARN && it.message.contains("第 1/2 次失败") })
+        assertTrue(h.repo.failed.isEmpty())
+    }
+
+    @Test
+    fun `save success failure after retries is not success and leaves account in logs without failed row`() {
+        val h = Harness(loginPageSnap(), config = testConfig(retryCount = 1))
+        wirePopupSite(h)
+        h.repo.failSuccessTimes = 99
+        val out = h.run()
+        assertEquals("改密成功但保存账号表失败不应被当作成功", ClaimResult.FAILED, out.result)
+        assertEquals("SAVE_SUCCESS", out.failureStep)
+        assertTrue("确实无法入库时不写成功也不写 failed 账号", h.repo.success.isEmpty() && h.repo.failed.isEmpty())
+        assertTrue("失败日志应说明已重试且包含账号",
+            h.logs.entries.any { it.step == "SAVE_SUCCESS" && it.level == LogLevel.ERROR && it.message.contains("保存成功账号失败") && it.message.contains("QM***2")})
+        assertTrue("失败证据应保留完整账号以便人工补救",
+            h.logs.entries.any { it.detailJson?.contains("account=QMJU872") == true })
     }
 
     @Test

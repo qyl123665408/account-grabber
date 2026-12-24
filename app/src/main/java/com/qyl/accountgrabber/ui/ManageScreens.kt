@@ -1,5 +1,6 @@
 package com.qyl.accountgrabber.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -34,8 +35,6 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.qyl.accountgrabber.model.AccountInfo
-import com.qyl.accountgrabber.model.AccountStatus
 import com.qyl.accountgrabber.model.ExportFormat
 import com.qyl.accountgrabber.model.GroupInfo
 import com.qyl.accountgrabber.model.GroupStatus
@@ -180,61 +179,41 @@ fun TextInputDialog(
     )
 }
 
-// ======================= 账号列表 =======================
+// ======================= 账号列表（V1.012：按分组折叠，只显示成功账号） =======================
 
 @Composable
 fun AccountsScreen(vm: AppViewModel) {
-    val accounts by vm.accounts.collectAsState()
-    val total by vm.accountTotal.collectAsState()
     val groups by vm.groups.collectAsState()
-    val initial = remember { vm.currentAccountFilter() }
-    var groupFilter by remember { mutableStateOf(initial.first) }
-    var statusFilter by remember { mutableStateOf(initial.second) }
-    var query by remember { mutableStateOf(initial.third) }
+    val expanded by vm.expandedGroups.collectAsState()
+    val groupAccounts by vm.groupAccounts.collectAsState()
     var showExport by remember { mutableStateOf(false) }
 
     Column(Modifier.padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = {
-                    query = it
-                    vm.setAccountFilter(groupFilter, statusFilter, it)
-                },
-                label = { Text("搜索账号") },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-            )
+            Text("成功账号（按分组）", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            OutlinedButton(onClick = { vm.refreshAll() }) { Text("刷新") }
             Button(onClick = { showExport = true }) { Text("导出") }
         }
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            FilterChip(selected = groupFilter == null, onClick = { groupFilter = null; vm.setAccountFilter(null, statusFilter, query) }, label = { Text("全部分组") })
-            groups.forEach { g ->
-                FilterChip(
-                    selected = groupFilter == g.id,
-                    onClick = { groupFilter = g.id; vm.setAccountFilter(g.id, statusFilter, query) },
-                    label = { Text(g.name) },
-                )
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            FilterChip(selected = statusFilter == null, onClick = { statusFilter = null; vm.setAccountFilter(groupFilter, null, query) }, label = { Text("全部状态") })
-            FilterChip(selected = statusFilter == AccountStatus.SUCCESS, onClick = { statusFilter = AccountStatus.SUCCESS; vm.setAccountFilter(groupFilter, AccountStatus.SUCCESS, query) }, label = { Text("成功") })
-            FilterChip(selected = statusFilter == AccountStatus.FAILED, onClick = { statusFilter = AccountStatus.FAILED; vm.setAccountFilter(groupFilter, AccountStatus.FAILED, query) }, label = { Text("失败") })
-            Text("共 $total 条（显示 ${accounts.size}）", style = MaterialTheme.typography.bodySmall)
-        }
+        Text(
+            "只显示改密成功的账号；点击分组展开查看账号名和账号密码。领取失败请到「日志」查看。",
+            style = MaterialTheme.typography.bodySmall,
+        )
         LazyColumn(
             modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(top = 6.dp),
+            contentPadding = PaddingValues(top = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (accounts.isEmpty()) {
-                item { Text("暂无账号记录。", style = MaterialTheme.typography.bodySmall) }
+            if (groups.isEmpty()) {
+                item { Text("暂无分组。", style = MaterialTheme.typography.bodySmall) }
             }
-            items(accounts, key = { it.id }) { a -> AccountCard(a, vm) }
+            items(groups, key = { it.id }) { g ->
+                GroupAccountsCard(
+                    g = g,
+                    expanded = g.id in expanded,
+                    state = groupAccounts[g.id],
+                    vm = vm,
+                )
+            }
         }
     }
 
@@ -242,8 +221,8 @@ fun AccountsScreen(vm: AppViewModel) {
         ExportDialog(
             groups = groups,
             onDismiss = { showExport = false },
-            onExport = { fmt, gid, incFailed, incInit ->
-                vm.export(fmt, gid, incFailed, incInit)
+            onExport = { fmt, gid, incInit ->
+                vm.export(fmt, gid, incInit)
                 showExport = false
             },
         )
@@ -251,44 +230,63 @@ fun AccountsScreen(vm: AppViewModel) {
 }
 
 @Composable
-private fun AccountCard(a: AccountInfo, vm: AppViewModel) {
+private fun GroupAccountsCard(
+    g: GroupInfo,
+    expanded: Boolean,
+    state: GroupAccountsState?,
+    vm: AppViewModel,
+) {
     val clipboard = LocalClipboardManager.current
-    var showPwd by remember { mutableStateOf(false) }
-    val success = a.status == AccountStatus.SUCCESS
-    Card(Modifier.fillMaxWidth()) {
+    Card(
+        Modifier
+            .fillMaxWidth()
+            .clickable { vm.toggleGroup(g.id) },
+    ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(a.username, fontWeight = FontWeight.Bold)
-                Text(if (success) "成功" else "失败", color = if (success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                Text("· ${a.groupName}", style = MaterialTheme.typography.bodySmall)
-            }
-            if (success) {
-                val pwd = a.password ?: ""
-                Text("账号密码：${if (showPwd) pwd else "••••••••"}")
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(onClick = { showPwd = !showPwd }) { Text(if (showPwd) "隐藏" else "显示") }
-                    TextButton(onClick = {
-                        clipboard.setText(AnnotatedString("${a.username},$pwd"))
-                        vm.toast("已复制：账号,密码")
-                    }) { Text("复制账号密码") }
-                    TextButton(onClick = {
-                        clipboard.setText(AnnotatedString("${a.username},$pwd,${a.createdAt}"))
-                        vm.toast("已复制：账号,密码,创建时间")
-                    }) { Text("复制含时间") }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text("组 #${g.id} · ${g.name}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "成功 ${g.claimed} 个（上限 ${g.sizeLimit}）",
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
-            } else {
-                Text("失败步骤：${a.failureStep ?: "—"}")
-                Text("错误：${a.lastError ?: "—"}", style = MaterialTheme.typography.bodySmall)
-                if (a.evidenceLogId != null) {
-                    TextButton(onClick = { vm.openEvidence(a.evidenceLogId) }) { Text("查看失败证据（截图/页面文本）") }
+                Text(if (expanded) "▾" else "▸", style = MaterialTheme.typography.titleMedium)
+            }
+            if (expanded) {
+                val items = state?.items.orEmpty()
+                if (state == null || (state.loading && items.isEmpty())) {
+                    Text("加载中…", style = MaterialTheme.typography.bodySmall)
+                }
+                state?.error?.let {
+                    Text("加载失败：$it", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                if (state != null && !state.loading && state.error == null && items.isEmpty()) {
+                    Text("暂无成功账号", style = MaterialTheme.typography.bodySmall)
+                }
+                items.forEach { a ->
+                    val pwd = a.password ?: ""
+                    Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("账号名：${a.username}")
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("账号密码：$pwd", modifier = Modifier.weight(1f))
+                            TextButton(onClick = {
+                                clipboard.setText(AnnotatedString("${a.username},$pwd"))
+                                vm.toast("已复制：账号名,账号密码")
+                            }) { Text("复制") }
+                        }
+                    }
+                }
+                if (state?.loadingMore == true) {
+                    Text("加载中…", style = MaterialTheme.typography.bodySmall)
+                }
+                if (state != null && state.hasMore && !state.loading && !state.loadingMore) {
+                    TextButton(onClick = { vm.loadMoreGroup(g.id) }) {
+                        Text("加载更多（已显示 ${items.size}/${state.total}）")
+                    }
                 }
             }
-            a.initPassword?.let {
-                if (vm.config.collectAsState().value.keepInitPassword) {
-                    Text("初始密码：$it", style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            Text("创建时间：${fmtTime(a.createdAt)}　来源：槽位 ${a.sourceSlot?.plus(1) ?: "—"} / 任务 ${a.sourceTaskId ?: "—"}", style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -297,15 +295,14 @@ private fun AccountCard(a: AccountInfo, vm: AppViewModel) {
 fun ExportDialog(
     groups: List<GroupInfo>,
     onDismiss: () -> Unit,
-    onExport: (ExportFormat, Long?, Boolean, Boolean) -> Unit,
+    onExport: (ExportFormat, Long?, Boolean) -> Unit,
 ) {
     var format by remember { mutableStateOf(ExportFormat.CSV) }
     var groupId by remember { mutableStateOf<Long?>(null) }
-    var includeFailed by remember { mutableStateOf(false) }
     var includeInit by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("导出账号") },
+        title = { Text("导出成功账号") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("格式", style = MaterialTheme.typography.titleSmall)
@@ -325,17 +322,13 @@ fun ExportDialog(
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Switch(checked = includeFailed, onCheckedChange = { includeFailed = it })
-                    Text("包含失败记录")
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
                     Switch(checked = includeInit, onCheckedChange = { includeInit = it })
                     Text("包含改密前初始密码")
                 }
-                Text("Android 10+ 写入系统 Download/AccountGrabber/；更低版本写入应用专属 Download 目录。", style = MaterialTheme.typography.bodySmall)
+                Text("只导出成功账号。Android 10+ 写入系统 Download/AccountGrabber/；更低版本写入应用专属 Download 目录。", style = MaterialTheme.typography.bodySmall)
             }
         },
-        confirmButton = { TextButton(onClick = { onExport(format, groupId, includeFailed, includeInit) }) { Text("导出") } },
+        confirmButton = { TextButton(onClick = { onExport(format, groupId, includeInit) }) { Text("导出") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }

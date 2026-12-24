@@ -54,6 +54,17 @@ interface AccountDao {
     @Query("SELECT COUNT(*) FROM accounts WHERE group_id = :groupId AND status = :status")
     suspend fun countByStatus(groupId: Long, status: String): Int
 
+    /** V1.012：成功账号落库幂等——同一分组内同一 attemptId 或同一账号名已有 SUCCESS 时不再重复插入 */
+    @Query(
+        """
+        SELECT * FROM accounts
+        WHERE group_id = :groupId AND status = 'SUCCESS'
+          AND (username = :username OR (:attemptId IS NOT NULL AND attempt_id = :attemptId))
+        ORDER BY id ASC LIMIT 1
+        """
+    )
+    suspend fun findSuccessDuplicate(groupId: Long, username: String, attemptId: String?): AccountEntity?
+
     @Query("UPDATE accounts SET evidence_log_id = :logId WHERE id = :accountId")
     suspend fun updateEvidence(accountId: Long, logId: Long?)
 

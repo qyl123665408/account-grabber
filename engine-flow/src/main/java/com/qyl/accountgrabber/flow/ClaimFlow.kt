@@ -9,6 +9,7 @@ import com.qyl.accountgrabber.model.PageGateway
 import com.qyl.accountgrabber.model.PageNode
 import com.qyl.accountgrabber.model.PageSnapshot
 import com.qyl.accountgrabber.model.Rules
+import com.qyl.accountgrabber.model.SaveSuccessResult
 import com.qyl.accountgrabber.model.SystemTimeSource
 import com.qyl.accountgrabber.model.TaskState
 import com.qyl.accountgrabber.model.TimeSource
@@ -53,8 +54,11 @@ class ClaimFlow(
         var currentStep: TaskState = TaskState.PREPARE
         var dist: DistributionInfo? = null
         var loginAttempted: Boolean = false
-        var accountRowSaved: Boolean = false
+        /** V1.012：改密确认成功后立即落库的结果；一旦非空，后续退出失败/异常都不得把本次降级为失败 */
+        var savedResult: SaveSuccessResult? = null
         var passwordChanged: Boolean = false
+        /** V1.012：改密成功已保存，但退出登录清理失败 → 由调度器成功分支清槽位会话兜底 */
+        var logoutCleanupFailed: Boolean = false
         /** V1.09 诊断时间戳：最近一次加载完成、弹窗等待窗口起止（失败证据/卡片用） */
         var lastLoadAt: Long = 0L
         var popupWindowStart: Long = 0L
@@ -82,9 +86,14 @@ class ClaimFlow(
         } catch (c: CancellationException) {
             throw c
         } catch (f: StepFailure) {
-            handleFailure(st, f)
+            if (st.savedResult != null) finishSavedSuccessAfterPostSaveFailure(st, f.message ?: f.javaClass.simpleName)
+            else handleFailure(st, f)
         } catch (t: Throwable) {
-            handleFailure(st, StepFailure(st.currentStep, FailureType.UNKNOWN, t.message ?: t.javaClass.simpleName, t))
+            if (st.savedResult != null) {
+                finishSavedSuccessAfterPostSaveFailure(st, t.message ?: t.javaClass.simpleName)
+            } else {
+                handleFailure(st, StepFailure(st.currentStep, FailureType.UNKNOWN, t.message ?: t.javaClass.simpleName, t))
+            }
         }
     }
 
@@ -133,9 +142,120 @@ class ClaimFlow(
         // 先进入「我的」页，在 runPopupOpenSettings 中点击「我的」并等到我的页后再核对登录态
         closePopup(st)
         runPopupOpenSettings(st)
+        // V1.012：确认「修改成功」后在改密页立即把账号保存为 SUCCESS，然后才尝试退出登录
         runPopupChangePassword(st)
         runPopupLogout(st)
-        return saveClaimSuccess(st, dist)
+        return finishPopupSuccess(st, dist)
+    }
+
+    /** V1.012：改密确认成功后立即保存成功账号（失败重试并写可见日志；仍失败则由 handleFailure 记为失败、不写 accounts） */
+    private suspend fun persistPopupSuccess(st: RunState, dist: DistributionInfo) {
+        val ctx = st.ctx
+        val account = dist.account ?: throw StepFailure(
+            TaskState.SAVE_SUCCESS, FailureType.UNKNOWN, "改密成功但分发账号为空，无法保存成功账号",
+        )
+        val password = ctx.group.groupPassword
+        val attempts = ctx.config.retryCount.coerceAtLeast(0) + 1
+        var last: Throwable? = null
+        setState(st, TaskState.SAVE_SUCCESS)
+        for (attempt in 1..attempts) {
+            try {
+                val res = accountRepo.saveSuccess(
+                    groupId = ctx.group.id,
+                    username = account,
+                    password = password,
+                    initPassword = if (ctx.config.keepInitPassword) dist.initPassword else null,
+                    createdAt = time.now(),
+                    sourceTaskId = ctx.task.id,
+                    sourceSlot = ctx.slot,
+                    attemptId = ctx.attemptId,
+                )
+                st.savedResult = res
+                trace.log(
+                    LogLevel.INFO, "SAVE_SUCCESS",
+                    "改密成功提示已确认，立即保存成功账号：账号=${trace.maskAccount(account)}，分组进度 ${res.groupSuccessCount}/${ctx.group.sizeLimit}" +
+                        if (res.groupCompleted) "（已满一组）" else "",
+                    groupId = ctx.group.id, taskId = ctx.task.id, attemptId = ctx.attemptId, slot = ctx.slot,
+                )
+                ctx.onState(TaskState.SAVE_SUCCESS, "SAVE_SUCCESS")
+                return
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                last = t
+                try {
+                    trace.log(
+                        LogLevel.WARN, "SAVE_SUCCESS",
+                        "改密成功但保存成功账号第 $attempt/$attempts 次失败：${t.message ?: t.javaClass.simpleName}（账号=${trace.maskAccount(account)}）",
+                        groupId = ctx.group.id, taskId = ctx.task.id, attemptId = ctx.attemptId, slot = ctx.slot,
+                    )
+                } catch (_: Throwable) {
+                }
+                if (attempt < attempts) {
+                    try {
+                        pause(300L * attempt)
+                    } catch (c: CancellationException) {
+                        throw c
+                    }
+                }
+            }
+        }
+        throw StepFailure(
+            TaskState.SAVE_SUCCESS, FailureType.UNKNOWN,
+            "改密成功但保存成功账号失败（已重试 $attempts 次）：${last?.message ?: last?.javaClass?.simpleName ?: "未知错误"}",
+            last,
+        )
+    }
+
+    private fun successOutcome(st: RunState): ClaimOutcome {
+        val ctx = st.ctx
+        val res = st.savedResult
+        val dist = st.dist
+        return ClaimOutcome(
+            attemptId = ctx.attemptId,
+            result = ClaimResult.SUCCESS,
+            account = dist?.account,
+            initPassword = dist?.initPassword,
+            groupCompleted = res?.groupCompleted ?: false,
+            groupSuccessCount = res?.groupSuccessCount ?: 0,
+            needSessionReset = st.logoutCleanupFailed,
+        )
+    }
+
+    /** V1.012：退出登录成功或失败都返回成功结果；退出失败只作为清理告警，由调度器清槽位会话兜底 */
+    private suspend fun finishPopupSuccess(st: RunState, dist: DistributionInfo): ClaimOutcome {
+        val ctx = st.ctx
+        val res = st.savedResult ?: throw IllegalStateException("改密成功但成功账号尚未保存")
+        setState(st, TaskState.SAVE_SUCCESS)
+        trace.log(
+            LogLevel.INFO, "SAVE_SUCCESS",
+            "领取成功：账号=${trace.maskAccount(dist.account)}，分组进度 ${res.groupSuccessCount}/${ctx.group.sizeLimit}" +
+                (if (res.groupCompleted) "（已满一组）" else "") +
+                (if (st.logoutCleanupFailed) "；退出登录清理未确认，账号保持成功，交由调度器清空槽位会话兜底" else "；退出登录清理完成"),
+            groupId = ctx.group.id, taskId = ctx.task.id, attemptId = ctx.attemptId, slot = ctx.slot,
+        )
+        ctx.onState(TaskState.SAVE_SUCCESS, "SAVE_SUCCESS")
+        return successOutcome(st)
+    }
+
+    /** V1.012：改密成功已落库后，后续步骤出现任何异常都不得降级为失败，只记录清理告警并保留成功 */
+    private suspend fun finishSavedSuccessAfterPostSaveFailure(st: RunState, reason: String): ClaimOutcome {
+        val ctx = st.ctx
+        st.logoutCleanupFailed = true
+        safeSetState(st, TaskState.SAVE_SUCCESS)
+        try {
+            trace.log(
+                LogLevel.WARN, "CLAIM_LOGOUT_CLEANUP",
+                "改密成功账号已保存；后续退出清理出现异常：$reason；账号保持成功，交由调度器清空槽位会话兜底（账号=${trace.maskAccount(st.dist?.account)}）",
+                groupId = ctx.group.id, taskId = ctx.task.id, attemptId = ctx.attemptId, slot = ctx.slot,
+            )
+        } catch (_: Throwable) {
+        }
+        try {
+            ctx.onState(TaskState.SAVE_SUCCESS, "SAVE_SUCCESS")
+        } catch (_: Throwable) {
+        }
+        return successOutcome(st)
     }
 
     private suspend fun saveClaimSuccess(st: RunState, dist: DistributionInfo): ClaimOutcome {
@@ -651,27 +771,44 @@ class ClaimFlow(
                 LogLevel.INFO, "CLAIM_CHANGE_PASSWORD", "已确认改密成功提示「修改成功」，密码已改为小组密码",
                 ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
             )
+            // V1.012：改密成功即账号成功——退出登录之前立刻落库，之后退出失败也不会丢失/降级
+            persistPopupSuccess(st, st.dist ?: DistributionInfo())
         }
     }
 
-    // ---------------- 弹窗流程：改密后立即退出（我的 → 滚到底 → 退出登录，不用更换帐号） ----------------
+    // ---------------- 弹窗流程：改密成功已保存后退出（我的 → 滚到底 → 退出登录，不用更换帐号） ----------------
 
     private suspend fun runPopupLogout(st: RunState) {
         val ctx = st.ctx
-        RetryPolicy.run(ctx.config.retryCount, { a, t, f -> onAttemptFailed(st, TaskState.LOGOUT, a, t, f) }) { _ ->
-            setState(st, TaskState.LOGOUT)
-            trace.log(
-                LogLevel.INFO, "CLAIM_LOGOUT",
-                "改密成功，立即退出登录（我的 → 退出登录；不点击更换帐号）",
-                ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+        setState(st, TaskState.LOGOUT)
+        trace.log(
+            LogLevel.INFO, "CLAIM_LOGOUT",
+            "改密成功且已保存成功账号，立即退出登录（我的 → 退出登录；不点击更换帐号）",
+            ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+        )
+        try {
+            st.auth.logoutForClaim(
+                timeoutMs = ctx.config.stepTimeoutMs.coerceAtLeast(15000L),
+                normalizeBeforeLogout = ctx.config.claimNormalizeBeforeLogout,
             )
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Throwable) {
+            // V1.012：退出只是下一轮的清理步骤；失败不改账号状态、不抛 StepFailure，只记清理告警并让调度器清槽位会话兜底
+            st.logoutCleanupFailed = true
+            val pageDiag = try {
+                val snap = gateway.snapshot()
+                "page=${snap.title}, url=${snap.finalUrl}, nodes=${snap.nodes.size}"
+            } catch (_: Throwable) {
+                "page=未知"
+            }
             try {
-                st.auth.logoutForClaim(
-                    timeoutMs = ctx.config.stepTimeoutMs.coerceAtLeast(15000L),
-                    normalizeBeforeLogout = ctx.config.claimNormalizeBeforeLogout,
+                trace.log(
+                    LogLevel.WARN, "CLAIM_LOGOUT_CLEANUP",
+                    "退出登录清理失败（清理告警）：${e.message ?: e.javaClass.simpleName}；账号已保存为成功、不回退成功数，将由调度器清空槽位会话兜底（$pageDiag）",
+                    ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
                 )
-            } catch (e: AuthException) {
-                throw StepFailure(TaskState.LOGOUT, FailureType.LOGOUT_FAILED, e.message ?: "退出登录失败")
+            } catch (_: Throwable) {
             }
         }
     }
@@ -894,13 +1031,13 @@ class ClaimFlow(
             png = readFileBytes(shotPath)
             val snap = gateway.snapshot()
             pageText = snap.pageText
-            detail = (detail ?: "") + ",url=${snap.finalUrl},title=${snap.title},nodes=${snap.nodes.size},passwordChanged=${st.passwordChanged}"
+            detail = (detail ?: "") + ",url=${snap.finalUrl},title=${snap.title},nodes=${snap.nodes.size},passwordChanged=${st.passwordChanged}" +
+                (st.dist?.account?.let { ",account=$it" } ?: "")
         } catch (_: Throwable) {
         }
-        val logId = try {
+        try {
             trace.recordFailure(ctx, stepState, failureType.name, f.message ?: "未知错误", png, pageText, detail)
         } catch (_: Throwable) {
-            -1L
         }
 
         // 尽力退出/确认未登录态，判断是否需要清理槽位会话
@@ -922,30 +1059,7 @@ class ClaimFlow(
         }
 
         val dist = st.dist
-        val failedAccount = dist?.account
-        val versionTag = if (ctx.versionName.isNotBlank()) "${ctx.versionName}(${ctx.versionCode})" else "unknown"
-        val cardDiag = "ver=$versionTag,lastLoad=${st.lastLoadAt},popup=${st.popupWindowStart}-${st.popupWindowEnd}"
-        // 已拿到账号且失败在提取/关闭/自动登录/登录/改密/退出阶段 → 写 failed 账号供人工补救；
-        // 改密成功但后续（退出）失败时，password 保存已改成的小组密码（F-6）
-        if (failedAccount != null && !st.accountRowSaved && failureType != FailureType.NO_DISTRIBUTION) {
-            try {
-                accountRepo.saveFailed(
-                    groupId = ctx.group.id,
-                    username = failedAccount,
-                    password = if (st.passwordChanged) ctx.group.groupPassword else null,
-                    initPassword = if (ctx.config.keepInitPassword) dist.initPassword else null,
-                    failureStep = stepState.name,
-                    lastError = "$failureType: ${(f.message ?: "").take(240)} [$cardDiag]".take(520),
-                    createdAt = time.now(),
-                    sourceTaskId = ctx.task.id,
-                    sourceSlot = ctx.slot,
-                    attemptId = ctx.attemptId,
-                    evidenceLogId = logId.takeIf { it > 0 },
-                )
-                st.accountRowSaved = true
-            } catch (_: Throwable) {
-            }
-        }
+        // V1.012：失败只写日志/证据，不再写入账号表；账号表与账号页只保留改密成功的 SUCCESS 账号
         try {
             trace.log(
                 LogLevel.ERROR, stepState.name,

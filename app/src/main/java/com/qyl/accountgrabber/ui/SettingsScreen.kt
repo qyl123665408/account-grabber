@@ -180,10 +180,10 @@ fun SettingsScreen(vm: AppViewModel) {
         }
 
         // ---------------- 领取流程（V1.02） ----------------
-        SectionCard("领取流程（V1.11 退出弹层 DOM 确认兜底）") {
+        SectionCard("领取流程（V1.12 改密成功即保存成功账号）") {
             Text(
                 "自动登录弹窗（默认）：到点打开网站后，在当前落地页完整等待注册成功弹窗（等待窗口内不点「我的」、不跳转、不重载）" +
-                    " → 出现弹窗则提取账密 → 点右上角图标小叉关闭（OCR 兜底）→ 回到漫画首页后点底部「我的」→ 在我的页等待稳定并核对登录态（只认「退出登录」强标志） → 系统设置 → 密码修改 → 只填两个密码框（小组密码）→ 确认修改 → 捕获「修改成功」→ 我的页定位退出登录按钮并滚动到视口内（兼容内层滚动容器）→ 退出登录" +
+                    " → 出现弹窗则提取账密 → 点右上角图标小叉关闭（OCR 兜底）→ 回到漫画首页后点底部「我的」→ 在我的页等待稳定并核对登录态（只认「退出登录」强标志） → 系统设置 → 密码修改 → 只填两个密码框（小组密码）→ 确认修改 → 捕获「修改成功」后立即保存成功账号 → 我的页定位退出登录按钮并滚动到视口内（兼容内层滚动容器）→ 退出登录（失败只记清理告警，由调度器清槽位会话兜底，账号仍成功）" +
                     " → 直接关闭页面（不刷新），从关页完成起等待 3 分 30 秒后重新打开检查分发；未出现弹窗（未登录页也算）直接判定未分发 → 关闭页面后等待 3 分钟，之后每次减少 30 秒，最低 1 分钟。",
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -209,8 +209,7 @@ fun SettingsScreen(vm: AppViewModel) {
             SwitchRow("关闭图标 OCR 坐标兜底", draft.claimPopupCloseOcrFallback) { draft = draft.copy(claimPopupCloseOcrFallback = it) }
             SwitchRow("关弹窗后未识别到登录态时回退旧版登录表单", draft.claimAllowLoginFormFallback) { draft = draft.copy(claimAllowLoginFormFallback = it) }
             SwitchRow("退出前把子页历史回退归一化到「我的」页", draft.claimNormalizeBeforeLogout) { draft = draft.copy(claimNormalizeBeforeLogout = it) }
-            SwitchRow("持久化弹窗账密草稿（默认关闭，不落盘）", draft.claimPersistPopupDraft) { draft = draft.copy(claimPersistPopupDraft = it) }
-        }
+                    }
 
         // ---------------- 规则 ----------------
         SectionCard("规则配置（rules.json · 保存即热加载）") {

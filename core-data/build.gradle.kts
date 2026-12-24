@@ -33,4 +33,6 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+    // 仅 JVM 单测用：直接执行 3→4 迁移 SQL 验证迁移结果（不打进 APK）
+    testImplementation("org.xerial:sqlite-jdbc:3.41.2.2")
 }

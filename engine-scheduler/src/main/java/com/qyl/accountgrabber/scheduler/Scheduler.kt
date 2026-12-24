@@ -444,18 +444,38 @@ class Scheduler(
             val interval = settlement.intervalSec
             val nextAt = settlement.nextRunAt
             if (settlement.success) {
-                val afterAction = if (cfg.clearSlotOnTaskEnd) {
-                    "清理槽位会话=${if (settlement.sessionCleared) "成功" else "失败"}"
+                if (settlement.needSessionReset) {
+                    // V1.012：改密成功已落库，退出登录清理失败只算清理告警，不改变账号成功与 210 秒等待
+                    val (level, detail) = when {
+                        settlement.sessionCleared ->
+                            LogLevel.WARN to "退出登录清理失败，已清空槽位会话兜底=成功"
+                        settlement.pageClosed ->
+                            LogLevel.WARN to "退出登录清理失败，且清空槽位会话失败；已关闭槽位页面（保留 Profile/Cookie）"
+                        else ->
+                            LogLevel.ERROR to "退出登录清理失败，且清空槽位会话与关闭槽位页面均未确认（高风险告警）"
+                    }
+                    try {
+                        trace.log(
+                            level, "SCHEDULER",
+                            "领取成功（改密成功已落库，账号保持成功）：$detail；closedAt=$settledAt，等待 ${interval} 秒后重新打开网站检查分发（nextRunAt=$nextAt）",
+                            groupId = group.id, taskId = task.id, attemptId = attemptId, slot = slot,
+                        )
+                    } catch (_: Throwable) {
+                    }
                 } else {
-                    "关闭槽位页面（不刷新）=${if (settlement.pageClosed) "成功" else "未确认"}"
-                }
-                try {
-                    trace.log(
-                        LogLevel.INFO, "SCHEDULER",
-                        "领取成功：退出登录后已$afterAction；closedAt=$settledAt，等待 ${interval} 秒后重新打开网站检查分发（nextRunAt=$nextAt）",
-                        groupId = group.id, taskId = task.id, attemptId = attemptId, slot = slot,
-                    )
-                } catch (_: Throwable) {
+                    val afterAction = if (cfg.clearSlotOnTaskEnd) {
+                        "清理槽位会话=${if (settlement.sessionCleared) "成功" else "失败"}"
+                    } else {
+                        "关闭槽位页面（不刷新）=${if (settlement.pageClosed) "成功" else "未确认"}"
+                    }
+                    try {
+                        trace.log(
+                            LogLevel.INFO, "SCHEDULER",
+                            "领取成功：退出登录后已$afterAction；closedAt=$settledAt，等待 ${interval} 秒后重新打开网站检查分发（nextRunAt=$nextAt）",
+                            groupId = group.id, taskId = task.id, attemptId = attemptId, slot = slot,
+                        )
+                    } catch (_: Throwable) {
+                    }
                 }
                 registry.updateInMemory(slot) {
                     it.copy(

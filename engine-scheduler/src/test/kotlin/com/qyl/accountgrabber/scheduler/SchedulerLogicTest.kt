@@ -103,6 +103,75 @@ class SchedulerLogicTest {
     }
 
     @Test
+    fun settle_successWithLogoutCleanupFailureClearsSessionAndStillWaits210sFromCompletion() = runBlocking {
+        // V1.012：改密成功账号已落库，退出登录失败只作为清理告警；成功分支先清槽位会话兜底，仍按成功 210 秒等待
+        var clock = 15_000L
+        val events = mutableListOf<String>()
+        val out = ClaimOutcome(attemptId = "a1b", result = ClaimResult.SUCCESS, needSessionReset = true)
+        val s = AttemptSettlementPolicy.settle(
+            outcome = out,
+            cfg = cfg,
+            taskIntervalSec = 210,
+            clearSession = { events += "clear"; clock += 2000; true },
+            closePage = { events += "close"; true },
+            now = { clock },
+        )
+        assertEquals("退出清理失败应清槽位会话兜底，不再关页", listOf("clear"), events)
+        assertTrue(s.success)
+        assertTrue(s.needSessionReset)
+        assertTrue(s.sessionCleared)
+        assertFalse(s.pageClosed)
+        assertEquals(17_000L, s.settledAt)
+        assertEquals(210, s.intervalSec)
+        assertEquals(17_000L + 210_000L, s.nextRunAt)
+    }
+
+    @Test
+    fun settle_successWithLogoutCleanupFailureFallsBackToClosePageWhenClearFails() = runBlocking {
+        var clock = 25_000L
+        val events = mutableListOf<String>()
+        val out = ClaimOutcome(attemptId = "a1c", result = ClaimResult.SUCCESS, needSessionReset = true)
+        val s = AttemptSettlementPolicy.settle(
+            outcome = out,
+            cfg = cfg,
+            taskIntervalSec = 210,
+            clearSession = { events += "clear"; false },
+            closePage = { events += "close"; clock += 500; true },
+            now = { clock },
+        )
+        assertEquals("清会话失败时按原成功动作关闭页面兜底", listOf("clear", "close"), events)
+        assertTrue(s.success)
+        assertTrue(s.needSessionReset)
+        assertFalse(s.sessionCleared)
+        assertTrue(s.pageClosed)
+        assertEquals(25_500L, s.settledAt)
+        assertEquals(210, s.intervalSec)
+        assertEquals(25_500L + 210_000L, s.nextRunAt)
+    }
+
+    @Test
+    fun settle_successWithLogoutCleanupFailureAndBothFailuresStillKeepsSuccessWait() = runBlocking {
+        var clock = 26_000L
+        val events = mutableListOf<String>()
+        val out = ClaimOutcome(attemptId = "a1d", result = ClaimResult.SUCCESS, needSessionReset = true)
+        val s = AttemptSettlementPolicy.settle(
+            outcome = out,
+            cfg = cfg,
+            taskIntervalSec = 210,
+            clearSession = { events += "clear"; false },
+            closePage = { events += "close"; false },
+            now = { clock },
+        )
+        assertEquals(listOf("clear", "close"), events)
+        assertTrue("即使清会话/关页均失败，账号仍是成功、等待仍 210 秒", s.success)
+        assertTrue(s.needSessionReset)
+        assertFalse(s.sessionCleared)
+        assertFalse(s.pageClosed)
+        assertEquals(210, s.intervalSec)
+        assertEquals(26_000L + 210_000L, s.nextRunAt)
+    }
+
+    @Test
     fun settle_noDistributionClosesOnlyAndShortensCooldownFromCloseCompletion() = runBlocking {
         var clock = 20_000L
         val events = mutableListOf<String>()

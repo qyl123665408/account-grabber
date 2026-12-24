@@ -23,8 +23,20 @@ import com.qyl.accountgrabber.update.UpdateCheckResult
 import com.qyl.accountgrabber.update.UpdateManifest
 import com.qyl.accountgrabber.update.UpdateThrottle
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import java.io.File
+
+/** 账号页：单个分组的成功账号分页状态（V1.012） */
+data class GroupAccountsState(
+    val items: List<AccountInfo> = emptyList(),
+    val total: Int = 0,
+    val loading: Boolean = false,
+    val loadingMore: Boolean = false,
+    val error: String? = null,
+) {
+    val hasMore: Boolean get() = items.size < total
+}
 
 data class UpdateUiState(
     val checking: Boolean = false,
@@ -50,8 +62,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val serverStatus = container.serverStatus
 
     val groups = MutableStateFlow<List<GroupInfo>>(emptyList())
-    val accounts = MutableStateFlow<List<AccountInfo>>(emptyList())
-    val accountTotal = MutableStateFlow(0)
+    /** 账号页：按分组展开状态与各分组已加载的成功账号（只查 SUCCESS） */
+    val expandedGroups = MutableStateFlow<Set<Long>>(emptySet())
+    val groupAccounts = MutableStateFlow<Map<Long, GroupAccountsState>>(emptyMap())
     val logs = MutableStateFlow<List<LogEntry>>(emptyList())
     val config = MutableStateFlow(AppConfig())
     val rulesText = MutableStateFlow("")
@@ -61,9 +74,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val mockSummary = MutableStateFlow("")
     val evidenceLog = MutableStateFlow<LogEntry?>(null)
 
-    private var filterGroupId: Long? = null
-    private var filterStatus: AccountStatus? = null
-    private var filterQuery: String = ""
+    private val ACCOUNT_PAGE_SIZE = 50
+    private val ACCOUNT_MAX_PAGE = 500
+
+    private var lastAccountSignature: String? = null
 
     init {
         scope.launch {
@@ -75,6 +89,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             refreshGroups()
             refreshAccounts()
             refreshLogs()
+            // V1.012：领取成功/分组完成等调度事件变化后自动刷新分组成功数与已展开分组的账号列表
+            scope.launch {
+                snapshot.collect { s ->
+                    val sig = buildString {
+                        append(s.state.name).append('|')
+                        s.currentGroup?.let { append(it.id).append(':').append(it.claimed).append('/').append(it.sizeLimit) }
+                        append('|')
+                        s.tasks.forEach { t ->
+                            append(t.taskId).append(':').append(t.slot).append(':').append(t.state).append(':').append(t.lastResult).append(',')
+                        }
+                    }
+                    if (lastAccountSignature != null && sig != lastAccountSignature) {
+                        refreshGroups()
+                        refreshExpandedGroupAccounts()
+                    }
+                    lastAccountSignature = sig
+                }
+            }
             // 启动恢复：autoResumeOnLaunch 且有进行中分组时自动进入运行/停滞
             val hasActive = runCatching { container.groupRepo.activeGroup() != null }.getOrDefault(false)
             if (hasActive && config.value.autoResumeOnLaunch) {
@@ -104,11 +136,75 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         groups.value = runCatching { container.groupRepo.listGroups() }.getOrDefault(emptyList())
     }
 
+    /** 刷新分组成功数 + 已展开分组的成功账号（只查 SUCCESS） */
     suspend fun refreshAccounts() {
+        refreshGroups()
+        refreshExpandedGroupAccounts()
+    }
+
+    private fun updateGroupAccountState(groupId: Long, state: GroupAccountsState) {
+        groupAccounts.value = groupAccounts.value + (groupId to state)
+    }
+
+    private suspend fun refreshExpandedGroupAccounts() {
+        val expanded = expandedGroups.value
+        if (expanded.isEmpty()) return
+        for (gid in expanded) {
+            if (groups.value.none { it.id == gid }) continue
+            val existing = groupAccounts.value[gid] ?: GroupAccountsState()
+            val limit = existing.items.size.coerceAtLeast(ACCOUNT_PAGE_SIZE).coerceAtMost(ACCOUNT_MAX_PAGE)
+            loadGroupAccounts(gid, limit = limit, offset = 0, append = false)
+        }
+    }
+
+    private suspend fun loadGroupAccounts(groupId: Long, limit: Int, offset: Int, append: Boolean) {
+        val existing = groupAccounts.value[groupId] ?: GroupAccountsState()
+        if (append && existing.loadingMore) return
+        if (!append && existing.loading) return
+        updateGroupAccountState(
+            groupId,
+            existing.copy(
+                loading = !append,
+                loadingMore = append,
+                error = null,
+            ),
+        )
         try {
-            accounts.value = container.accountRepo.listAccounts(filterGroupId, filterStatus, filterQuery.takeIf { it.isNotBlank() }, 200, 0)
-            accountTotal.value = container.accountRepo.countAccounts(filterGroupId, filterStatus)
-        } catch (_: Throwable) {
+            val items = container.accountRepo.listAccounts(groupId, AccountStatus.SUCCESS, null, limit, offset)
+            val total = container.accountRepo.countAccounts(groupId, AccountStatus.SUCCESS)
+            val current = groupAccounts.value[groupId] ?: existing
+            val merged = if (append) (current.items + items).distinctBy { it.id } else items
+            updateGroupAccountState(
+                groupId,
+                current.copy(items = merged, total = total, loading = false, loadingMore = false, error = null),
+            )
+        } catch (t: Throwable) {
+            val current = groupAccounts.value[groupId] ?: existing
+            updateGroupAccountState(
+                groupId,
+                current.copy(loading = false, loadingMore = false, error = t.message ?: t.javaClass.simpleName),
+            )
+        }
+    }
+
+    fun toggleGroup(groupId: Long) {
+        val cur = expandedGroups.value
+        if (groupId in cur) {
+            expandedGroups.value = cur - groupId
+            return
+        }
+        expandedGroups.value = cur + groupId
+        // 展开时总是按第一页刷新（新成功账号 ID 最大，排在最前）
+        scope.launch {
+            loadGroupAccounts(groupId, limit = ACCOUNT_PAGE_SIZE, offset = 0, append = false)
+        }
+    }
+
+    fun loadMoreGroup(groupId: Long) {
+        val st = groupAccounts.value[groupId] ?: return
+        if (st.loadingMore || !st.hasMore) return
+        scope.launch {
+            loadGroupAccounts(groupId, limit = ACCOUNT_PAGE_SIZE, offset = st.items.size, append = true)
         }
     }
 
@@ -213,18 +309,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---------------- 账号与导出 ----------------
 
-    fun setAccountFilter(groupId: Long?, status: AccountStatus?, query: String) {
-        filterGroupId = groupId
-        filterStatus = status
-        filterQuery = query
-        scope.launch { refreshAccounts() }
-    }
-
-    fun currentAccountFilter(): Triple<Long?, AccountStatus?, String> = Triple(filterGroupId, filterStatus, filterQuery)
-
-    fun export(format: ExportFormat, groupId: Long?, includeFailed: Boolean, includeInitPassword: Boolean) = scope.launch {
+    fun export(format: ExportFormat, groupId: Long?, includeInitPassword: Boolean) = scope.launch {
         try {
-            val list = container.accountRepo.listForExport(groupId?.let { listOf(it) }, includeFailed)
+            // V1.012：只导出成功账号（仓库层固定过滤 SUCCESS）
+            val list = container.accountRepo.listForExport(groupId?.let { listOf(it) })
             val content = when (format) {
                 ExportFormat.CSV -> Exporter.buildCsv(list, includeInitPassword = includeInitPassword, withBom = true)
                 ExportFormat.TXT -> Exporter.buildTxt(list, includeGroupAndTime = false, includeInitPassword = includeInitPassword)

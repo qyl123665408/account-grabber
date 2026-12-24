@@ -103,7 +103,20 @@ class AccountRepositoryImpl(
         sourceSlot: Int?,
         attemptId: String?,
     ): SaveSuccessResult = db.withTransaction {
-        val accountId = db.accountDao().insert(
+        val dao = db.accountDao()
+        // V1.012 幂等：重试/崩溃恢复时同一 attemptId 或同一账号名已有 SUCCESS，不再插入重复行/重复计数
+        val existing = dao.findSuccessDuplicate(groupId, username, attemptId)
+        if (existing != null) {
+            val count = dao.countByStatus(groupId, AccountStatus.SUCCESS.name)
+            val group = db.groupDao().get(groupId)
+            var completed = false
+            if (group != null && count >= group.sizeLimit && group.status != GroupStatus.COMPLETED.name) {
+                completed = true
+                db.groupDao().updateStatus(groupId, GroupStatus.COMPLETED.name, time.now())
+            }
+            return@withTransaction SaveSuccessResult(accountId = existing.id, groupCompleted = completed, groupSuccessCount = count)
+        }
+        val accountId = dao.insert(
             AccountEntity(
                 groupId = groupId,
                 username = username,
@@ -116,14 +129,12 @@ class AccountRepositoryImpl(
                 attemptId = attemptId,
             )
         )
-        val count = db.accountDao().countByStatus(groupId, AccountStatus.SUCCESS.name)
+        val count = dao.countByStatus(groupId, AccountStatus.SUCCESS.name)
         val group = db.groupDao().get(groupId)
         var completed = false
-        if (group != null && count >= group.sizeLimit) {
+        if (group != null && count >= group.sizeLimit && group.status != GroupStatus.COMPLETED.name) {
             completed = true
-            if (group.status != GroupStatus.COMPLETED.name) {
-                db.groupDao().updateStatus(groupId, GroupStatus.COMPLETED.name, time.now())
-            }
+            db.groupDao().updateStatus(groupId, GroupStatus.COMPLETED.name, time.now())
         }
         SaveSuccessResult(accountId = accountId, groupCompleted = completed, groupSuccessCount = count)
     }
@@ -191,9 +202,10 @@ class AccountRepositoryImpl(
     override suspend fun countAccounts(groupId: Long?, status: AccountStatus?): Int =
         db.accountDao().count(groupId, status?.name, null)
 
-    override suspend fun listForExport(groupIds: List<Long>?, includeFailed: Boolean): List<AccountInfo> =
+    override suspend fun listForExport(groupIds: List<Long>?): List<AccountInfo> =
         db.accountDao().listAllWithGroup()
-            .filter { includeFailed || it.account.status == AccountStatus.SUCCESS.name }
+            // V1.012：账号导出只包含成功账号，失败不再属于账号数据
+            .filter { it.account.status == AccountStatus.SUCCESS.name }
             .filter { groupIds == null || groupIds.contains(it.account.groupId) }
             .map { toInfo(it) }
 }

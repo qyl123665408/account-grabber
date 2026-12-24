@@ -25,9 +25,10 @@ class ClaimStateMachine(initial: TaskState = TaskState.IDLE) {
             TaskState.AWAIT_DISTRIBUTION to setOf(TaskState.LOGIN, TaskState.OPEN_SETTINGS, TaskState.FAILED, TaskState.STOPPED, TaskState.AWAIT_DISTRIBUTION, TaskState.PREPARE),
             TaskState.LOGIN to setOf(TaskState.OPEN_SETTINGS, TaskState.FAILED, TaskState.STOPPED, TaskState.LOGIN),
             TaskState.OPEN_SETTINGS to setOf(TaskState.CHANGE_PASSWORD, TaskState.FAILED, TaskState.STOPPED, TaskState.OPEN_SETTINGS),
-            TaskState.CHANGE_PASSWORD to setOf(TaskState.LOGOUT, TaskState.FAILED, TaskState.STOPPED, TaskState.CHANGE_PASSWORD),
+            // V1.012：改密成功即可先进入 SAVE_SUCCESS（立即落库），随后再尝试退出登录并在结束时回到 SAVE_SUCCESS
+            TaskState.CHANGE_PASSWORD to setOf(TaskState.LOGOUT, TaskState.SAVE_SUCCESS, TaskState.FAILED, TaskState.STOPPED, TaskState.CHANGE_PASSWORD),
             TaskState.LOGOUT to setOf(TaskState.SAVE_SUCCESS, TaskState.FAILED, TaskState.STOPPED, TaskState.LOGOUT),
-            TaskState.SAVE_SUCCESS to setOf(TaskState.WAITING, TaskState.IDLE, TaskState.STOPPED),
+            TaskState.SAVE_SUCCESS to setOf(TaskState.LOGOUT, TaskState.WAITING, TaskState.IDLE, TaskState.STOPPED),
             TaskState.FAILED to setOf(TaskState.WAITING, TaskState.IDLE, TaskState.STOPPED),
             TaskState.STOPPED to setOf(TaskState.WAITING, TaskState.PREPARE, TaskState.IDLE),
         )

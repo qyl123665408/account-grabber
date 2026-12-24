@@ -56,7 +56,7 @@ interface AccountRepository {
 
     suspend fun countAccounts(groupId: Long? = null, status: AccountStatus? = null): Int
 
-    suspend fun listForExport(groupIds: List<Long>? = null, includeFailed: Boolean = false): List<AccountInfo>
+    suspend fun listForExport(groupIds: List<Long>? = null): List<AccountInfo>
 }
 
 data class SaveSuccessResult(
