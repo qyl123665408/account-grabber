@@ -293,10 +293,11 @@ class WebPage(
         return res == "TYPE_OK"
     }
 
-    /** 滚动到页面底部（我的页懒加载退出入口）；返回是否执行成功 */
+    /** 滚动到页面底部（含页面内层滚动容器，我的页懒加载退出入口）；返回是否执行成功 */
     suspend fun scrollToBottom(): Boolean {
         val res = evaluateJsString(DomScripts.SCROLL_BOTTOM, 3000) ?: return false
-        delay(300)
+        if (!res.startsWith("{")) return false
+        delay(350)
         return true
     }
 

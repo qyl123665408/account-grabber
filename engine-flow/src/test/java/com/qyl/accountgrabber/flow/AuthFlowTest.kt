@@ -416,6 +416,102 @@ class AuthFlowTest {
     }
 
     @Test
+    fun `logoutForClaim clicks mine tab before scrolling on non mine page then scrolls inner list to bottom`() {
+        // V1.04 回归：真实站点底部导航固定，内容在内部滚动容器里；首页不能直接滚，应先点「我的」，
+        // 进入「我的」页后再滚动到底，最后点页面级「退出登录」。
+        val time = FakeTime()
+        val comic = snap(
+            listOf(
+                node(10, text = "漫画", x = 40f, y = 40f),
+                node(201, text = "我的", tag = "a", clickable = true, x = 900f, y = 1860f, w = 180f, h = 56f, inBar = true),
+            ),
+            pageText = "漫画 热门漫画 最近更新 个人中心 首页 我的",
+        ).copy(finalUrl = "https://demo.example/index/index", title = "漫画")
+        val meTop = mePageWithOffscreenLogout().copy(
+            finalUrl = "https://demo.example/me",
+            title = "我的",
+            pageText = "mock_user_001 密码 ****** 任务中心 问题反馈 绑定手机 系统设置 加入代理 首页 我的",
+        )
+        val meScrolled = snap(
+            listOf(
+                node(20, text = "mock_user_001", x = 40f, y = 20f),
+                node(21, text = "系统设置 ›", tag = "a", className = "cell", clickable = true, x = 0f, y = 200f, w = 1080f, h = 56f),
+                node(22, text = "退出登录", tag = "button", clickable = true, x = 80f, y = 900f, w = 920f, h = 52f),
+                node(23, text = "我的", tag = "a", clickable = true, x = 900f, y = 1860f, w = 180f, h = 56f, inBar = true),
+            ),
+            pageText = "mock_user_001 密码 ****** 任务中心 系统设置 加入代理 退出登录 首页 我的",
+        ).copy(finalUrl = "https://demo.example/me", title = "我的")
+        val loggedOut = snap(
+            listOf(
+                node(80, text = "请登录", x = 40f, y = 120f),
+                node(81, text = "系统设置 ›", tag = "a", className = "cell", clickable = true, x = 0f, y = 600f, w = 1080f, h = 56f),
+            ),
+            pageText = "请登录 密码：请登录 任务中心 系统设置 首页 我的",
+        ).copy(finalUrl = "https://demo.example/me", title = "我的")
+
+        val gw = FakeGateway(comic)
+        gw.scrollSupported = true
+        var onMine = false
+        gw.onTap = { id ->
+            when (id) {
+                201 -> if (!onMine) { onMine = true; gw.snapshot = meTop }
+                22 -> gw.snapshot = loggedOut
+            }
+        }
+        gw.onScroll = {
+            assertTrue("未进入「我的」页前不应先在漫画首页滚动", onMine)
+            if (gw.snapshot.finalUrl.endsWith("/me")) gw.snapshot = meScrolled
+        }
+        val flow = newFlow(gw, time)
+        val ok = kotlinx.coroutines.runBlocking { flow.logoutForClaim(timeoutMs = 9000, normalizeBeforeLogout = true) }
+        assertTrue("应滚到底并退出成功", ok)
+        assertEquals(listOf(201, 22), gw.tapped)
+        assertEquals(1, gw.softCalls.count { it == "scrollToBottom" })
+    }
+
+    @Test
+    fun `logoutForClaim retries scrolling when inner list lazy loads logout only on second scroll`() {
+        // V1.04 回归：内部滚动容器懒加载时，第一次滚动可能只把容器滚到底但退出入口尚未加载；
+        // 流程应按页面签名允许最多 3 轮滚动，第二次滚动后加载出退出登录并成功退出。
+        val time = FakeTime()
+        val meTop = mePageWithOffscreenLogout().copy(
+            finalUrl = "https://demo.example/me",
+            title = "我的",
+            pageText = "mock_user_001 密码 ****** 任务中心 系统设置 加入代理 首页 我的",
+        )
+        val meScrolled = snap(
+            listOf(
+                node(20, text = "mock_user_001", x = 40f, y = 20f),
+                node(21, text = "系统设置 ›", tag = "a", className = "cell", clickable = true, x = 0f, y = 200f, w = 1080f, h = 56f),
+                node(22, text = "退出登录", tag = "button", clickable = true, x = 80f, y = 900f, w = 920f, h = 52f),
+                node(23, text = "我的", tag = "a", clickable = true, x = 900f, y = 1860f, w = 180f, h = 56f, inBar = true),
+            ),
+            pageText = "mock_user_001 密码 ****** 任务中心 系统设置 加入代理 退出登录 首页 我的",
+        ).copy(finalUrl = "https://demo.example/me", title = "我的")
+        val loggedOut = snap(
+            listOf(
+                node(80, text = "请登录", x = 40f, y = 120f),
+                node(81, text = "系统设置 ›", tag = "a", className = "cell", clickable = true, x = 0f, y = 600f, w = 1080f, h = 56f),
+            ),
+            pageText = "请登录 密码：请登录 任务中心 系统设置 首页 我的",
+        ).copy(finalUrl = "https://demo.example/me", title = "我的")
+
+        val gw = FakeGateway(meTop)
+        gw.scrollSupported = true
+        var scrollCount = 0
+        gw.onScroll = {
+            scrollCount++
+            if (scrollCount >= 2) gw.snapshot = meScrolled
+        }
+        gw.onTap = { id -> if (id == 22) gw.snapshot = loggedOut }
+        val flow = newFlow(gw, time)
+        val ok = kotlinx.coroutines.runBlocking { flow.logoutForClaim(timeoutMs = 12000, normalizeBeforeLogout = true) }
+        assertTrue("第一轮滚动未加载出退出入口时应在第二轮继续滚动并成功", ok)
+        assertEquals(2, scrollCount)
+        assertEquals(listOf(22), gw.tapped)
+    }
+
+    @Test
     fun `logoutForClaim times out without ever clicking switch account entry`() {
         val time = FakeTime()
         val stuck = snap(

@@ -24,6 +24,18 @@ object DomScripts {
       return ok;
     }
     var dialogCache = new Map();
+    // 页面自身的内部滚动容器（如 uni-scroll-view / overflow-y:auto 的整页容器）即使固定定位也不是弹层
+    function isPageScrollContainer(el, cs){
+      try {
+        if (!el || el.nodeType !== 1) return false;
+        if (!el.clientHeight || el.scrollHeight <= el.clientHeight + 4) return false;
+        var oy = String((cs && cs.overflowY) || '');
+        if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') return true;
+        var tag = String(el.tagName || '').toLowerCase();
+        var cls = String(el.getAttribute('class') || '').toLowerCase();
+        return tag === 'uni-scroll-view' || cls.indexOf('scroll-view') >= 0 || cls.indexOf('page-scroll') >= 0;
+      } catch (e) { return false; }
+    }
     function inDialog(el){
       if (dialogCache.has(el)) return dialogCache.get(el);
       var cur = el, depth = 0, res = false;
@@ -47,7 +59,7 @@ object DomScripts {
         var p3 = cs3 ? cs3.position : '';
         if ((p3 === 'fixed' || p3 === 'absolute') && winW > 0 && winH > 0) {
           var r3 = cur.getBoundingClientRect();
-          if (r3.width >= winW * 0.45 && r3.height >= winH * 0.18) { res = true; break; }
+          if (r3.width >= winW * 0.45 && r3.height >= winH * 0.18 && !isPageScrollContainer(cur, cs3)) { res = true; break; }
         }
         cur = cur.parentElement; depth++;
       }
@@ -201,16 +213,56 @@ object DomScripts {
 })()
 """.trimIndent()
 
-    /** 滚动到页面底部（我的页列表懒加载“退出登录”时用） */
+    /**
+     * 滚动到页面底部（我的页列表懒加载“退出登录”时用）。
+     * 不仅滚动 window/document，还扫描页面内所有可滚动容器（uni-app 的 scroll-view / overflow-y:auto 的 div 等）：
+     * 实际站点底部导航固定、内容在内部滚动容器里，只滚 window 不会移动页面，退出登录永远不会进入视口。
+     */
     val SCROLL_BOTTOM = """
 (function(){
   try {
-    var sc = document.scrollingElement || document.documentElement;
-    var h = Math.max(document.body ? document.body.scrollHeight : 0, sc ? sc.scrollHeight : 0, window.innerHeight || 0);
-    try { window.scrollTo(0, h); } catch (e) {}
-    if (sc) { try { sc.scrollTop = h; } catch (e2) {} }
-    return String(window.scrollY || (sc ? sc.scrollTop : 0) || 0);
-  } catch (e) { return '0'; }
+    var winH = window.innerHeight || 0;
+    var moved = 0;
+    var de = document.scrollingElement || document.documentElement;
+    if (de) {
+      try {
+        var prevDoc = document.documentElement.style.scrollBehavior || '';
+        document.documentElement.style.scrollBehavior = 'auto';
+        var beforeWin = window.pageYOffset || de.scrollTop || 0;
+        var docH = Math.max(de.scrollHeight || 0, document.body ? document.body.scrollHeight : 0, winH);
+        try { window.scrollTo(0, docH); } catch (e) {}
+        de.scrollTop = docH;
+        if (document.body) document.body.scrollTop = docH;
+        var afterWin = window.pageYOffset || de.scrollTop || 0;
+        if (afterWin > beforeWin + 1) moved++;
+        document.documentElement.style.scrollBehavior = prevDoc;
+      } catch (e) {}
+    }
+    var targets = [];
+    var all = document.querySelectorAll('*');
+    for (var i = 0; i < all.length; i++) {
+      var el = all[i];
+      var tag = el.tagName ? el.tagName.toLowerCase() : '';
+      if (tag === 'html' || tag === 'head' || tag === 'script' || tag === 'style' || tag === 'link' || tag === 'meta') continue;
+      try {
+        if (el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 4) targets.push(el);
+      } catch (e) {}
+    }
+    for (var j = 0; j < targets.length; j++) {
+      var t = targets[j];
+      try {
+        var before = t.scrollTop;
+        var prev = t.style.scrollBehavior || '';
+        t.style.scrollBehavior = 'auto';
+        t.scrollTop = t.scrollHeight;
+        if (t.scrollTop > before + 1) moved++;
+        t.dispatchEvent(new Event('scroll', { bubbles: true }));
+        t.style.scrollBehavior = prev;
+      } catch (e) {}
+    }
+    try { window.dispatchEvent(new Event('scroll')); } catch (e) {}
+    return JSON.stringify({ moved: moved, targets: targets.length });
+  } catch (e) { return ''; }
 })()
 """.trimIndent()
 

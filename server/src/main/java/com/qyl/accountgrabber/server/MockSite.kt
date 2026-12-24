@@ -462,11 +462,15 @@ class MockSite(private val state: MockState) {
         ".reg-btn{display:block;width:100%;padding:12px;border-radius:22px;border:none;background:#e8382f;color:#fff;font-size:16px}" +
         ".toast{position:fixed;left:50%;top:38%;transform:translate(-50%,-50%);background:rgba(0,0,0,.78);color:#fff;padding:12px 22px;border-radius:8px;font-size:15px;z-index:2000}" +
         ".acct-input{background:#f2f2f2;color:#888}" +
-        ".pwd-input{margin-top:12px}"
+        ".pwd-input{margin-top:12px}" +
+        ".page-scroll{position:relative;flex:1 1 auto;min-height:0;width:100%;overflow-y:auto;-webkit-overflow-scrolling:touch}" +
+        "body.nested-scroll{height:100vh;overflow:hidden;padding-bottom:56px;display:flex;flex-direction:column}"
 
-    private fun popupPage(title: String, body: String): String =
-        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" +
-            "<title>$title</title><style>$css$uniCss$popupCss</style></head><body>$body</body></html>"
+    private fun popupPage(title: String, body: String): String {
+        val bodyClass = if (state.nestedScroll) " class=\"nested-scroll\"" else ""
+        return "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" +
+            "<title>$title</title><style>$css$uniCss$popupCss</style></head><body$bodyClass>$body</body></html>"
+    }
 
     private fun handlePopupRoute(session: IHTTPSession, uri: String, method: Method): Response = when {
         uri == "/mock/popup/login" && method == Method.POST -> handlePopupLogin(session)
@@ -526,7 +530,11 @@ class MockSite(private val state: MockState) {
             """.trimIndent()
         } else ""
         val tabbar = """<nav class="tabbar"><a href="/mock/popup">首页</a><a class="active" href="/mock/popup/me">我的</a></nav>"""
-        return "$profile$cells$logoutBlock$tabbar<div class=\"note\">sessionId: ${s.id}</div>"
+        return if (state.nestedScroll) {
+            """<div class="page-scroll">$profile$cells$logoutBlock<div class="note">sessionId: ${s.id}</div></div>$tabbar"""
+        } else {
+            "$profile$cells$logoutBlock$tabbar<div class=\"note\">sessionId: ${s.id}</div>"
+        }
     }
 
     private fun popupComicBody(s: MockState.Session): String {
@@ -729,6 +737,7 @@ class MockSite(private val state: MockState) {
         param(session, "autoLogin")?.let { state.autoLogin = it == "1" || it == "true" || it == "on" }
         param(session, "logoutEntry")?.let { v -> state.logoutEntry = v == "1" || v == "true" || v == "show" }
         param(session, "changePasswordEntry")?.let { v -> state.changePasswordEntry = if (v.isBlank()) "hidden" else v }
+        param(session, "scrollLayout")?.let { v -> state.nestedScroll = (v == "nested") }
         return json(Response.Status.OK, state.summaryJson())
     }
 

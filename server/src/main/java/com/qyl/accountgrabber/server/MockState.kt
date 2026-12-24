@@ -40,6 +40,8 @@ class MockState {
     @Volatile var logoutEntry: Boolean = true
     /** 系统设置页改密入口文案（默认“密码修改”；hidden=不渲染，测入口缺失） */
     @Volatile var changePasswordEntry: String = "密码修改"
+    /** 我的页是否使用内部滚动容器（模拟真实站点：底部导航固定、window 不可滚动，退出登录在内部列表最下方） */
+    @Volatile var nestedScroll: Boolean = false
 
     fun resetPopupDefaults() {
         popupMode = "show"
@@ -49,6 +51,7 @@ class MockState {
         autoLogin = true
         logoutEntry = true
         changePasswordEntry = "密码修改"
+        nestedScroll = false
     }
 
     // 更新测试钩子（/mock/update.json）
@@ -123,6 +126,7 @@ class MockState {
         sb.append("\"autoLogin\":").append(autoLogin).append(",")
         sb.append("\"logoutEntry\":").append(logoutEntry).append(",")
         sb.append("\"changePasswordEntry\":\"").append(changePasswordEntry.replace("\"", "\\\"")).append("\",")
+        sb.append("\"nestedScroll\":").append(nestedScroll).append(",")
         sb.append("\"successToastMs\":").append(successToastMs).append(",")
         sb.append("\"updateVersionCode\":").append(updateVersionCode).append(",")
         sb.append("\"updateVersionName\":\"").append(updateVersionName).append("\",")

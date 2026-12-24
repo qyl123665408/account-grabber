@@ -155,7 +155,7 @@ class AuthFlow(
         if (timeoutMs <= 0) return false
         val deadline = time.now() + timeoutMs.coerceAtLeast(2000)
         val visited = mutableSetOf<String>()
-        val scrolledSigs = mutableSetOf<String>()
+        val scrollAttempts = mutableMapOf<String, Int>()
         var navDepth = 0
         var backCount = 0
         var policySet = false
@@ -220,13 +220,14 @@ class AuthFlow(
                     }
                 }
 
-                // 6) 页面底部懒加载：每个页面（按签名区分）到底部找一次（只滚一次）
+                // 6) 页面底部懒加载：每个页面（按签名区分）最多滚 3 轮，兼容内层滚动容器与分批加载
                 val sig = signature(snap)
-                if (sig !in scrolledSigs) {
-                    scrolledSigs += sig
+                val scrollTries = scrollAttempts[sig] ?: 0
+                if (scrollTries < 3) {
+                    scrollAttempts[sig] = scrollTries + 1
                     if (gateway.scrollToBottom()) {
-                        log("LOGOUT_ASSIST", "已滚动到页面底部查找退出入口")
-                        waitFor(1000) { s -> AuthRecognizer.findPageLogout(s, rules) != null || s.nodes.any { it.inDialog } }
+                        log("LOGOUT_ASSIST", "已滚动页面到底部查找退出入口（第 ${scrollTries + 1} 次）")
+                        waitFor(900) { s -> AuthRecognizer.findPageLogout(s, rules) != null || s.nodes.any { it.inDialog } }
                         continue
                     }
                 }
@@ -282,7 +283,7 @@ class AuthFlow(
     suspend fun logoutForClaim(timeoutMs: Long, normalizeBeforeLogout: Boolean = true): Boolean {
         if (timeoutMs <= 0) return false
         val deadline = time.now() + timeoutMs.coerceAtLeast(2000)
-        val scrolledSigs = mutableSetOf<String>()
+        val scrollAttempts = mutableMapOf<String, Int>()
         val meClickedSigs = mutableSetOf<String>()
         var backCount = 0
         var policySet = false
@@ -370,23 +371,25 @@ class AuthFlow(
                         continue
                     }
                 }
-                // 5) 页面底部懒加载：每个页面签名滚到底一次
-                if (sig !in scrolledSigs) {
-                    scrolledSigs += sig
-                    if (gateway.scrollToBottom()) {
-                        log("CLAIM_LOGOUT", "已滚动到页面底部查找「退出登录」入口")
-                        waitFor(1000) { s -> AuthRecognizer.findPageLogout(s, rules) != null || s.nodes.any { it.inDialog } }
-                        continue
-                    }
-                }
-                // 6) 底部“我的”tab（首页等根页面先进入「我的」）
-                if (meTab != null && sig !in meClickedSigs) {
+                // 5) 首页/漫画页等非「我的」页：先点底部「我的」进入个人页，再在个人页向下滚动
+                if (meTab != null && !looksLikeMinePage(snap) && sig !in meClickedSigs) {
                     meClickedSigs += sig
                     log("CLAIM_LOGOUT", "点击底部「我的」进入个人页")
                     val before = signature(snap)
                     tap(meTab.id)
                     waitFor(1500) { s -> signature(s) != before || AuthRecognizer.findPageLogout(s, rules) != null }
                     continue
+                }
+                // 6) 「我的」页底部：真实站点底部导航固定、内容放在内部滚动容器里，只滚 window 不会移动列表；
+                //    WebPage.scrollToBottom 会同时滚动所有内层滚动容器，这里最多滚 3 轮兼容懒加载。
+                val scrollTries = scrollAttempts[sig] ?: 0
+                if (scrollTries < 3) {
+                    scrollAttempts[sig] = scrollTries + 1
+                    if (gateway.scrollToBottom()) {
+                        log("CLAIM_LOGOUT", "已滚动页面到底部查找「退出登录」入口（第 ${scrollTries + 1} 次）")
+                        waitFor(1000) { s -> AuthRecognizer.findPageLogout(s, rules) != null || s.nodes.any { it.inDialog } }
+                        continue
+                    }
                 }
                 if (time.now() >= deadline) {
                     throw AuthException(
@@ -424,6 +427,16 @@ class AuthFlow(
 
     private fun viewportHeight(snap: PageSnapshot): Float =
         if (snap.viewportHeight > 0f) snap.viewportHeight else 1920f
+
+    /** 判断当前是否已经在「我的」页（用于避免在我的页重复点底部“我的”tab，或把首页误当我的页直接滚动） */
+    private fun looksLikeMinePage(snap: PageSnapshot): Boolean {
+        val title = snap.title.trim()
+        if (title.contains("我的") || title.contains("个人中心")) return true
+        val text = snap.pageText
+        return text.contains("退出登录") || text.contains("退出登陆") || text.contains("系统设置") ||
+            text.contains("绑定手机") || text.contains("常见问题") || text.contains("加入代理") ||
+            text.contains("请登录") || text.contains("密码：请登录")
+    }
 
     // ---------------- 辅助 ----------------
 
