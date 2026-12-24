@@ -12,6 +12,7 @@ import com.qyl.accountgrabber.model.PageGateway
 import com.qyl.accountgrabber.model.Rules
 import com.qyl.accountgrabber.model.SystemTimeSource
 import com.qyl.accountgrabber.model.TimeSource
+import com.qyl.accountgrabber.recognition.AuthRecognizer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
@@ -37,6 +38,8 @@ class DailyFlow(
     private val trace: TraceRecorder,
     private val time: TimeSource = SystemTimeSource,
     private val pause: suspend (Long) -> Unit = { delay(it) },
+    /** 诊断用版本标识（如 1.1.2(18)），失败日志带上以便区分旧包 */
+    private val appVersion: String = "",
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -219,26 +222,54 @@ class DailyFlow(
         }
         safeLog(st, LogLevel.INFO, "DAILY_PREPARE", "游客启动成功：已写入 isGuest 且未自动注册")
         setStep(st, "LOGIN", onStep)
+
+        // v1.1.2：真实站点首页没有登录表单，必须先 navigateTo 独立登录页 /pages/extents/login；
+        // 直接进入失败/登录表单迟迟不出现时，回退到 tab 用户中心 /pages/user/index 点「请登录」。
+        val directNav = gateway.dailyNavigate(d.loginRoute, switchTab = false)
+        val formReady = directNav && waitForLoginForm(config.stepTimeoutMs.coerceAtLeast(6000).coerceAtMost(12000))
+        if (formReady) {
+            safeLog(
+                st, LogLevel.INFO, "DAILY_LOGIN",
+                "已通过 navigateTo 进入独立登录页 ${d.loginRoute}，页面已出现密码输入框：${snapshotDiag(st)}",
+            )
+        }
+        if (!formReady) {
+            safeLog(
+                st, LogLevel.WARN, "DAILY_LOGIN",
+                "直接进入登录页未就绪（navigate=$directNav route=${d.loginRoute}，${snapshotDiag(st)}），回退用户中心「请登录」入口",
+            )
+            val userNav = gateway.dailyNavigate(d.userRoute, switchTab = true)
+            if (!userNav) {
+                fail(st, "LOGIN", "无法进入登录页或用户中心（${d.loginRoute} / ${d.userRoute}）：${snapshotDiag(st)}")
+            }
+            safeLog(
+                st, LogLevel.INFO, "DAILY_LOGIN",
+                "已 switchTab 回退用户中心（${d.userRoute}），准备点击页面级「请登录」入口：${snapshotDiag(st)}",
+            )
+            pause(900)
+        }
         try {
             auth.login(st.account.username, password, config.stepTimeoutMs.coerceAtLeast(12000) * 2)
         } catch (e: AuthException) {
-            fail(st, "LOGIN", e.message ?: "登录失败")
+            val diag = snapshotDiag(st)
+            safeLog(st, LogLevel.ERROR, "DAILY_LOGIN", "登录失败诊断：$diag")
+            fail(st, "LOGIN", "${e.message ?: "登录失败"}｜$diag")
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Throwable) {
-            fail(st, "LOGIN", "登录异常：${e.message ?: e.javaClass.simpleName}")
+            fail(st, "LOGIN", "登录异常：${e.message ?: e.javaClass.simpleName}｜${snapshotDiag(st)}")
         }
         pause(700)
         val verify = readUserInfo(st)
         if (verify == null) {
-            fail(st, "LOGIN", "登录后未找到 userInfo，无法确认目标账号")
+            fail(st, "LOGIN", "登录后未找到 userInfo，无法确认目标账号｜${snapshotDiag(st)}")
         }
         val raw = verify.toString()
         if (!raw.contains(st.account.username)) {
             if (raw.contains("mock_auto_") || local[d.localGuestKey].isNullOrBlank()) {
-                fail(st, "LOGIN", "AUTO_REGISTERED_ACCOUNT：登录后 userInfo 与目标账号不一致，已中止")
+                fail(st, "LOGIN", "AUTO_REGISTERED_ACCOUNT：登录后 userInfo 与目标账号不一致，已中止｜${snapshotDiag(st)}")
             }
-            fail(st, "LOGIN", "登录后 userInfo 未匹配目标账号（期望 ${mask(st.account.username)}）")
+            fail(st, "LOGIN", "登录后 userInfo 未匹配目标账号（期望 ${mask(st.account.username)}）｜${snapshotDiag(st)}")
         }
         st.userId = extractUserId(verify)
         safeLog(st, LogLevel.INFO, "DAILY_LOGIN", "已登录目标账号 ${mask(st.account.username)}，userId=${st.userId.take(8)}…")
@@ -601,20 +632,42 @@ class DailyFlow(
     // ---------------- 退出 ----------------
 
     private suspend fun logout(st: State, auth: AuthFlow, config: AppConfig, onStep: suspend (String) -> Unit) {
+        val d = st.rules.daily
+        // v1.1.2：每日退出固定从底部 tab 用户中心 /pages/user/index 走页面级「退出登录」，
+        // 不调用通用 logoutOrSwitch()，不进入系统设置、绝不点「更换帐号」。
+        val nav = gateway.dailyNavigate(d.userRoute, switchTab = true)
+        pause(900)
+        safeLog(
+            st,
+            if (nav) LogLevel.INFO else LogLevel.ERROR,
+            "DAILY_LOGOUT",
+            "每日退出：switchTab 用户中心 ${d.userRoute}（ok=$nav）：${snapshotDiag(st)}",
+        )
+        if (!nav) {
+            st.logoutDone = false
+            safeLog(
+                st, LogLevel.ERROR, "DAILY_LOGOUT",
+                "LOGOUT_FAILED：无法切换到用户中心（${d.userRoute}），未尝试系统设置/更换帐号｜${snapshotDiag(st)}",
+            )
+            return
+        }
         val ok = try {
             auth.logoutForClaim(config.stepTimeoutMs.coerceAtLeast(8000) * 2)
         } catch (e: AuthException) {
-            safeLog(st, LogLevel.WARN, "DAILY_LOGOUT", "退出登录未确认：${e.message}")
+            safeLog(st, LogLevel.WARN, "DAILY_LOGOUT", "退出登录未确认：${e.message}｜${snapshotDiag(st)}")
             false
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            safeLog(st, LogLevel.WARN, "DAILY_LOGOUT", "退出登录异常：${e.message}")
+            safeLog(st, LogLevel.WARN, "DAILY_LOGOUT", "退出登录异常：${e.message}｜${snapshotDiag(st)}")
             false
         }
         st.logoutDone = ok
         if (!ok) {
-            safeLog(st, LogLevel.ERROR, "DAILY_LOGOUT", "LOGOUT_FAILED：退出登录未确认（槽位 Profile 仍会由调度清理）")
+            safeLog(
+                st, LogLevel.ERROR, "DAILY_LOGOUT",
+                "LOGOUT_FAILED：用户中心退出登录未确认（不点更换帐号；槽位 Profile 仍会由调度清理）｜${snapshotDiag(st)}",
+            )
         } else {
             safeLog(st, LogLevel.INFO, "DAILY_LOGOUT", "退出登录已确认（不删 isGuest）")
         }
@@ -750,6 +803,38 @@ class DailyFlow(
             if (time.now() >= deadline) return false
             pause(250)
         }
+    }
+
+    /** 等待当前页出现密码输入框（独立登录页就绪判据） */
+    private suspend fun waitForLoginForm(timeoutMs: Long): Boolean {
+        val deadline = time.now() + timeoutMs.coerceAtLeast(1200)
+        while (true) {
+            val snap = try {
+                gateway.snapshot()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                null
+            }
+            if (snap != null && AuthRecognizer.hasPasswordForm(snap)) return true
+            if (time.now() >= deadline) return false
+            pause(300)
+        }
+    }
+
+    /** 失败诊断：当前 URL、页面标题/文本、当前软件版本 */
+    private suspend fun snapshotDiag(st: State): String {
+        val snap = try {
+            gateway.snapshot()
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            null
+        }
+        val ver = if (appVersion.isBlank()) "" else " app=$appVersion"
+        if (snap == null) return "url=未读取 page=未读取 text=未读取$ver"
+        val text = snap.pageText.replace(Regex("\\s+"), " ").trim().take(180)
+        return "url=${snap.finalUrl} page=${snap.title.ifBlank { "-" }} text=$text$ver"
     }
 
     private fun mask(s: String): String = when {

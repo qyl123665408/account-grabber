@@ -113,7 +113,14 @@ class AppContainer(val app: Application) {
             connection = connection,
             gate = automationGate,
             rulesProvider = { rulesStore.load() },
-            flowFactory = { gateway -> DailyFlow(gateway, traceRecorder, time) },
+            flowFactory = { gateway ->
+                DailyFlow(
+                    gateway = gateway,
+                    trace = traceRecorder,
+                    time = time,
+                    appVersion = "${versionInfo.versionName}(${versionInfo.versionCode})",
+                )
+            },
             time = time,
         )
     }

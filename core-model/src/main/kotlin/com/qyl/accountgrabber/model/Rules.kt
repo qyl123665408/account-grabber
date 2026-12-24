@@ -24,6 +24,11 @@ data class DailyRules(
     val infoRoute: String = "/pages/comic/info",
     val contentRoute: String = "/pages/comic/content",
     val taskRoute: String = "/pages/extents/task",
+    /** 底部 tab「我的」用户中心（游客态「请登录」，登录后底部「退出登录」） */
+    val userRoute: String = "/pages/user/index",
+    /** 独立登录页（账号/密码表单，每日登录首跳目标） */
+    val loginRoute: String = "/pages/extents/login",
+    /** 我的漫画/书架页（非 tab，仅从用户中心或任务流程 navigateTo 进入） */
     val myRoute: String = "/pages/my/index",
     val cardSelector: String = ".mh-item",
     val shelfBtnSelector: String = ".m-btn",

@@ -206,7 +206,20 @@ class AuthFlow(
                 // 4) 已经是登录表单页 → 视为未登录
                 if (AuthRecognizer.hasPasswordForm(snap)) return true
 
-                // 5) 分层导航：退出登录 > 切换账号 > 添加账号 > 账号与安全/账号管理 > 系统设置/设置
+                val sig = signature(snap)
+                // 5) v1.1.2：先滚动当前页到底部找页面级「退出登录 / 切换账号」入口；
+                //    真实站点退出按钮常藏在「我的」页长列表底部，不能没滚到就先点「系统设置」。
+                val scrollTries = scrollAttempts[sig] ?: 0
+                if (scrollTries < 1) {
+                    scrollAttempts[sig] = scrollTries + 1
+                    if (gateway.scrollToBottom()) {
+                        log("LOGOUT_ASSIST", "先滚动当前页到底部查找退出入口（第 ${scrollTries + 1} 次）")
+                        waitFor(900) { s -> AuthRecognizer.findPageLogout(s, rules) != null || s.nodes.any { it.inDialog } }
+                        continue
+                    }
+                }
+
+                // 6) 分层导航：退出登录 > 切换账号 > 添加账号 > 账号与安全/账号管理 > 系统设置/设置
                 if (navDepth < maxNavDepth) {
                     val nav = AuthRecognizer.findNavAction(snap, rules, visited)
                     val navNode = nav.node
@@ -222,19 +235,18 @@ class AuthFlow(
                     }
                 }
 
-                // 6) 页面底部懒加载：每个页面（按签名区分）最多滚 3 轮，兼容内层滚动容器与分批加载
-                val sig = signature(snap)
-                val scrollTries = scrollAttempts[sig] ?: 0
-                if (scrollTries < 3) {
-                    scrollAttempts[sig] = scrollTries + 1
+                // 7) 页面底部懒加载：每个页面（按签名区分）最多滚 3 轮，兼容内层滚动容器与分批加载
+                val laterScrollTries = scrollAttempts[sig] ?: 0
+                if (laterScrollTries < 3) {
+                    scrollAttempts[sig] = laterScrollTries + 1
                     if (gateway.scrollToBottom()) {
-                        log("LOGOUT_ASSIST", "已滚动页面到底部查找退出入口（第 ${scrollTries + 1} 次）")
+                        log("LOGOUT_ASSIST", "已滚动页面到底部查找退出入口（第 ${laterScrollTries + 1} 次）")
                         waitFor(900) { s -> AuthRecognizer.findPageLogout(s, rules) != null || s.nodes.any { it.inDialog } }
                         continue
                     }
                 }
 
-                // 7) 点“我 / 我的” tab 进入个人中心
+                // 8) 点“我 / 我的” tab 进入个人中心
                 if ("me" !in visited) {
                     val me = AuthRecognizer.findMeTab(snap)
                     if (me != null) {
@@ -248,7 +260,7 @@ class AuthFlow(
                     }
                 }
 
-                // 8) 同站历史回退（最多 2 次）
+                // 9) 同站历史回退（最多 2 次）
                 if (backCount < 2) {
                     val host = hostOf(snap.finalUrl)
                     if (host.isNotEmpty() && gateway.goBack()) {
@@ -259,7 +271,7 @@ class AuthFlow(
                     }
                 }
 
-                // 9) 空结果：轮询重试直到超时
+                // 10) 空结果：轮询重试直到超时
                 if (time.now() >= deadline) {
                     throw AuthException("未找到退出登录或切换账号入口（已尝试页面按钮、我的/设置导航、滚动与回退）")
                 }

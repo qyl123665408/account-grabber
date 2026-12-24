@@ -12,7 +12,10 @@ import java.util.concurrent.atomic.AtomicInteger
  * v1.1.0 Mock 每日任务站点（/mock/daily/）：
  * - 无 isGuest 且无 userInfo：boot 自动注册并记录 regUser（供测试断言不会误触发）
  * - isGuest=1：不自动注册，展示登录入口；预置账号 daily001/DailyPass1、daily002/DailyPass2
- * - 单页 hash 路由：首页 / 详情 / 阅读 / 任务中心 / 我的书架；选择器与实测结构一致
+ * - 单页 hash 路由（v1.1.2 对齐真实站点）：
+ *   首页 /pages/index/index（游客无登录入口）/ 用户中心 tab /pages/user/index（游客「请登录」、登录后底部「退出登录」）
+ *   / 独立登录页 /pages/extents/login（无 label、type=password）/ 书架 /pages/my/index（非 tab、无退出登录）
+ *   / 详情 / 阅读 / 任务中心；选择器与实测结构一致
  * - 任务进度只存 localStorage.task1；领奖/签到/书架同步走 /mock/daily/api
  */
 class MockDailySite {
@@ -210,7 +213,7 @@ class MockDailySite {
     }
 
     companion object {
-        private val PAGE_HTML: String = """
+        internal val PAGE_HTML: String = """
 <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mock 每日任务</title>
 <style>
@@ -226,8 +229,9 @@ button{display:block;width:100%;padding:12px;margin:8px 0;border:none;border-rad
 .l-v-i-r-btn-give{display:inline-block;width:auto;padding:6px 14px;background:#4caf50;border-radius:14px;font-size:14px;margin:0}
 .tabbar{position:fixed;left:0;right:0;bottom:0;height:54px;background:#fff;border-top:1px solid #eee;display:flex}
 .tabbar a{flex:1;text-align:center;padding-top:17px;color:#666;text-decoration:none;font-size:14px}
-.spacer{height:500px}
+.spacer{height:900px}
 .close-btn{display:inline-block;width:auto;padding:6px 12px;background:#e8382f;color:#fff;border-radius:12px;font-size:13px;margin-left:8px}
+.login-out-btn{background:#e8382f;color:#fff;border:none;border-radius:8px}
 .m-c-menu{display:flex;justify-content:flex-end;padding:8px 12px;color:#e8382f}
 .m-c-menu span{cursor:pointer;padding:6px 10px}
 input{display:block;width:100%;box-sizing:border-box;padding:10px;margin:4px 0 12px;font-size:16px}
@@ -286,9 +290,9 @@ function apiPromise(action, data){
 function getUserInfo(){ return localGetObj('userInfo'); }
 function show(html){ document.getElementById('app').innerHTML = html; }
 function tabbar(){
-  return '<nav class="tabbar"><a onclick="uni.switchTab({url:\'/pages/index/index\'})">首页</a><a onclick="uni.switchTab({url:\'/pages/my/index\'})">我的</a></nav>';
+  return '<nav class="tabbar"><a onclick="uni.switchTab({url:\'/pages/index/index\'})">首页</a><a onclick="uni.switchTab({url:\'/pages/user/index\'})">我的</a></nav>';
 }
-function goLoginPage(){ go('/pages/login/login'); }
+function goLoginPage(){ go('/pages/extents/login'); }
 
 function doLogin(){
   var u=document.getElementById('loginUser').value || '';
@@ -298,7 +302,8 @@ function doLogin(){
       localStorage.setItem('userInfo', wrap({account:j.result.account, id:'uid_'+j.result.account}));
       localStorage.setItem('memberSession', wrap({session:'ok'}));
       // 真实站点登录后不会把游客标记删掉；退出登录也不删 isGuest（每日任务安全红线）
-      go('/pages/my/index');
+      // 登录成功回到 tab 用户中心（真实站点行为），而不是书架页
+      uni.switchTab({url:'/pages/user/index'});
     } else {
       var e=document.getElementById('loginErr'); if(e) e.innerText=(j&&j.message)||'登录失败';
     }
@@ -308,7 +313,15 @@ function doLogout(){
   api('logout',{},function(){
     localStorage.removeItem('userInfo');
     localStorage.removeItem('memberSession');
-    go('/pages/login/login');
+    shelfStartLen=-1; shelfEditing=false;
+    // 真实站点退出后回游客态 tab 用户中心（显示「请登录」）。
+    // 当前已在用户中心时 go(相同 hash) 不触发 hashchange，必须主动 render()，
+    // 否则页面仍留着旧 DOM 的「退出登录」，自动化会误判未退出并反复点击。
+    if(parseHash().path==='/pages/user/index'){
+      render();
+    } else {
+      uni.switchTab({url:'/pages/user/index'});
+    }
   });
 }
 function renderTask(rows, user){
@@ -345,18 +358,23 @@ var shelfStartLen = -1;
 var shelfEditing = false;
 function render(){
   var r=parseHash(); var path=r.path; var user=getUserInfo();
-  if(path==='/pages/login/login'){
-    var err=path==='/pages/login/login' ? '<div id="loginErr" class="err"></div>' : '';
-    show('<div class="header">登录</div><div class="card"><h2>账号登录</h2>'+err+
-      '<label>账号</label><input id="loginUser" name="username" type="text" placeholder="请输入帐号 / 手机号" autocomplete="off">'+
-      '<label>密码</label><input id="loginPwd" name="password" type="password" placeholder="请输入密码">'+
-      '<button onclick="doLogin()">登录</button><a onclick="go(\'/pages/index/index\')">返回首页</a></div>');
+  if(path==='/pages/extents/login'){
+    // 真实站点登录页：无可见 label，只有 placeholder + type=password
+    show('<div class="header">登录</div><div class="card"><div id="loginErr" class="err"></div>'+
+      '<input id="loginUser" name="username" type="text" placeholder="请输入帐号 / 手机号" autocomplete="off">'+
+      '<input id="loginPwd" name="password" type="password" placeholder="请输入密码">'+
+      '<button onclick="doLogin()">登录</button><a onclick="uni.switchTab({url:\'/pages/index/index\'})">返回首页</a></div>');
     return;
   }
   if(path==='/pages/index/index'){
     if(!user){
-      show('<div class="header">首页</div><div class="card"><p>请登录</p><p>密码：请登录</p><button onclick="goLoginPage()">登录</button></div>'+tabbar());
-      return;
+      // 真实站点首页游客态没有登录入口/表单：只展示内容，不提供登录捷径，
+      // 避免掩盖「每日任务必须先进登录页/用户中心」的路由要求
+      var guestHtml='<div class="header">首页</div><div>';
+      ['c1','c2','c3','c4'].forEach(function(id,i){
+        guestHtml+='<div class="mh-item"><div class="cover"></div><div>漫画 '+(i+1)+'</div></div>';
+      });
+      guestHtml+='</div>'+tabbar(); show(guestHtml); return;
     }
     var html='<div class="header">首页 '+user.account+'</div><div>';
     ['c1','c2','c3','c4'].forEach(function(id,i){
@@ -380,9 +398,24 @@ function render(){
     return;
   }
   if(path==='/pages/extents/task'){ loadTaskCenter(); return; }
+  if(path==='/pages/user/index'){
+    if(!user){
+      // tab「我的」用户中心游客态：顶部「请登录」入口（AuthFlow.login 回退时点击进入独立登录页）
+      show('<div class="header">帐号</div><div class="card"><p>请登录后同步书架与任务进度</p>'+
+        '<button onclick="go(\'/pages/extents/login\')">请登录</button></div>'+tabbar());
+      return;
+    }
+    // 登录后：用户中心底部是页面级「退出登录」，系统设置/更换帐号不在每日退出路径里
+    show('<div class="header">帐号</div><div class="card"><p>账号：'+user.account+'</p><p>密码：******</p></div>'+
+      '<div class="card"><a onclick="uni.navigateTo({url:\'/pages/my/index\'})">我的漫画 ›</a></div>'+
+      '<div class="spacer"></div><div class="card"><button class="login-out-btn" onclick="doLogout()">退出登录</button></div>'+tabbar());
+    return;
+  }
   if(path==='/pages/my/index'){
     if(!user){
-      show('<div class="header">我的</div><div class="card"><p>请登录</p><button onclick="goLoginPage()">登录</button></div>'+tabbar()); return;
+      // 非 tab 书架页（/pages/my/index）：没有底部导航，也没有退出登录入口
+      show('<div class="header">我的漫画</div><div class="card"><p>暂无书架内容</p></div>');
+      return;
     }
     if(shelfStartLen<0) shelfStartLen=favList().length;
     var fav=favList();
@@ -391,9 +424,9 @@ function render(){
       listHtml+='<div class="shelf-row">'+id+(shelfEditing?'<button class="close-btn" onclick="removeShelf(\''+id+'\')">删除</button>':'')+'</div>';
     });
     if(!fav.length) listHtml='<p>书架为空</p>';
-    show('<div class="header">我的</div><div class="card"><p>账号：'+user.account+'</p><p>密码：******</p></div>'+
-      '<div class="card"><h2>我的书架 ('+fav.length+')</h2><div class="m-c-menu" onclick="toggleShelfEdit()"><span>'+(shelfEditing?'完成':'编辑')+'</span></div></div>'+'<div class="card">'+listHtml+'</div>'+
-      '<div class="spacer"></div><div class="card"><button onclick="doLogout()">退出登录</button></div>'+tabbar());
+    show('<div class="header">我的漫画</div>'+
+      '<div class="card"><h2>我的书架 ('+fav.length+')</h2><div class="m-c-menu" onclick="toggleShelfEdit()"><span>'+(shelfEditing?'完成':'编辑')+'</span></div></div>'+
+      '<div class="card">'+listHtml+'</div>');
     return;
   }
   go('/pages/index/index');

@@ -41,4 +41,13 @@ class DailyConfigRulesTest {
         assertEquals("claim", AutomationModes.CLAIM)
         assertEquals("daily", AutomationModes.DAILY)
     }
+
+    @Test
+    fun dailyRules_userAndLoginRoutes_matchRealSite() {
+        val d = DailyRules()
+        assertEquals("/pages/index/index", d.homeRoute)
+        assertEquals("/pages/user/index", d.userRoute)
+        assertEquals("/pages/extents/login", d.loginRoute)
+        assertEquals("/pages/my/index", d.myRoute)
+    }
 }
