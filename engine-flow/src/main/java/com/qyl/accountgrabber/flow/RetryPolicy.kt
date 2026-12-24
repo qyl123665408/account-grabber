@@ -38,6 +38,8 @@ object RetryPolicy {
     suspend fun <T> run(
         retryCount: Int,
         onAttemptFailed: suspend (attempt: Int, total: Int, failure: StepFailure) -> Unit = { _, _, _ -> },
+        /** 返回 false 表示该失败不原地重试，直接交给上层（如未分发：关闭页面后等待下一次冷却再打开） */
+        shouldRetry: (StepFailure) -> Boolean = { true },
         block: suspend (attempt: Int) -> T,
     ): T {
         val total = retryCount.coerceAtLeast(0) + 1
@@ -49,11 +51,14 @@ object RetryPolicy {
                 throw c
             } catch (f: StepFailure) {
                 last = f
+                if (!shouldRetry(f)) throw f
                 onAttemptFailed(attempt, total, f)
             } catch (t: Throwable) {
                 val type = (t as? com.qyl.accountgrabber.model.ClassifiedFailure)?.failureType ?: FailureType.UNKNOWN
-                last = StepFailure(null, type, t.message ?: t.javaClass.simpleName, t)
-                onAttemptFailed(attempt, total, last)
+                val wrapped = StepFailure(null, type, t.message ?: t.javaClass.simpleName, t)
+                last = wrapped
+                if (!shouldRetry(wrapped)) throw wrapped
+                onAttemptFailed(attempt, total, wrapped)
             }
         }
         throw last ?: StepFailure(null, FailureType.UNKNOWN, "retry exhausted")

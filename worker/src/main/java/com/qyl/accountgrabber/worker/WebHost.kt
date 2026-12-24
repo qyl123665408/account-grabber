@@ -47,6 +47,14 @@ class WebHost(private val registry: WebSessionRegistry) {
                 registry.clearSession(req.slot)
                 ok(req)
             }
+            WorkerProtocol.T_REFRESH -> {
+                val res = registry.page(req.slot).refresh()
+                ok(req, data = json.encodeToString(res))
+            }
+            WorkerProtocol.T_CLOSE_PAGE -> {
+                val res = registry.closePage(req.slot)
+                ok(req, data = json.encodeToString(res))
+            }
             WorkerProtocol.T_SCROLL_BOTTOM -> {
                 val res = registry.page(req.slot).scrollToBottom()
                 ok(req, data = json.encodeToString(res))

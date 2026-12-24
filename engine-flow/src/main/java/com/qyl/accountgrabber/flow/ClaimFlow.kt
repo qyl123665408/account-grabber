@@ -116,6 +116,8 @@ class ClaimFlow(
         val dist = RetryPolicy.run(
             retryCount = ctx.config.retryCount,
             onAttemptFailed = { a, t, f -> onAttemptFailed(st, TaskState.AWAIT_DISTRIBUTION, a, t, f) },
+            // 未分发不原地重载重试：关闭页面交给调度器按 3.5 分钟→3 分钟→…→1 分钟冷却后再打开
+            shouldRetry = { it.type != FailureType.NO_DISTRIBUTION },
         ) { _ ->
             doLoadPopup(st)
             awaitPopup(st)

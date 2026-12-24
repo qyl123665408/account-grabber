@@ -29,6 +29,8 @@ object WorkerProtocol {
     const val T_TYPE_INTO = "typeInto"
     const val T_SCREENSHOT = "screenshot"
     const val T_CLEAR_SESSION = "clearSession"
+    const val T_REFRESH = "refresh"
+    const val T_CLOSE_PAGE = "closePage"
 
     /** 通用登录/退出/切换适配新增：滚到底部 / 历史回退 / JS confirm 策略 */
     const val T_SCROLL_BOTTOM = "scrollBottom"

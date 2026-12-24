@@ -15,6 +15,15 @@ class SchedulerLogicTest {
     private val cfg = AppConfig() // 210 / 30 / 60
 
     @Test
+    fun appConfig_defaults_matchSiteCooldownDesign() {
+        val c = AppConfig()
+        assertEquals(210, c.intervalInitSec)
+        assertEquals(30, c.intervalStepSec)
+        assertEquals(60, c.intervalMinSec)
+        assertFalse("默认仅未分发才递减等待", c.backoffOnFlowFailure)
+    }
+
+    @Test
     fun backoff_noDistribution_decreasesToFloorThenStays() {
         val b = BackoffPolicy()
         var interval = cfg.intervalInitSec

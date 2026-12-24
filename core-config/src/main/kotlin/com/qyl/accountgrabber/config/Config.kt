@@ -37,7 +37,7 @@ object AppConfigValidator {
     /** 保存配置时的完整校验；返回空列表表示通过。 */
     fun validate(config: AppConfig): List<String> {
         val errors = mutableListOf<String>()
-        if (config.intervalMinSec < 10) errors.add("轮询下限 intervalMinSec 必须 ≥ 10")
+        if (config.intervalMinSec < 60) errors.add("最短等待 intervalMinSec 必须 ≥ 60（1 分钟）")
         if (config.intervalInitSec < config.intervalMinSec) errors.add("初始间隔 intervalInitSec 必须 ≥ 下限 intervalMinSec")
         if (config.intervalStepSec < 1) errors.add("退避步长 intervalStepSec 必须 ≥ 1")
         if (config.concurrency !in 1..6) errors.add("并发数 concurrency 必须在 1–6")

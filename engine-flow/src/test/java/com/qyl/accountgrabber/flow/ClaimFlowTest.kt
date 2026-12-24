@@ -561,6 +561,16 @@ class ClaimFlowTest {
     // ---------------- 失败分支 ----------------
 
     @Test
+    fun `no distribution does not reload in place even when retryCount above zero`() {
+        val h = Harness(loginPageSnap(), config = testConfig(retryCount = 2))
+        h.gateway.onLoad = { h.gateway.snapshot = loginPageSnap() }
+        val out = h.run()
+        assertEquals(ClaimResult.NO_DISTRIBUTION, out.result)
+        assertEquals(FailureType.NO_DISTRIBUTION, out.failureType)
+        assertEquals("未分发应关闭页面交给调度器冷却，而不是原地连续重载", 1, h.gateway.loaded.size)
+    }
+
+    @Test
     fun `no popup within timeout is NO_DISTRIBUTION and no account saved`() {
         val h = Harness(loginPageSnap())
         h.gateway.onLoad = { h.gateway.snapshot = loginPageSnap() }

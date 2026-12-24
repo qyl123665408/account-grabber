@@ -123,9 +123,9 @@ fun SettingsScreen(vm: AppViewModel) {
             )
             IntField("每组领取数量 N", draft.groupSize) { draft = draft.copy(groupSize = it) }
             IntField("并发槽位数（上限 6）", draft.concurrency) { draft = draft.copy(concurrency = it) }
-            IntField("初始间隔（秒）", draft.intervalInitSec) { draft = draft.copy(intervalInitSec = it) }
-            IntField("成功/失败递增步长（秒）", draft.intervalStepSec) { draft = draft.copy(intervalStepSec = it) }
-            IntField("最小间隔（秒）", draft.intervalMinSec) { draft = draft.copy(intervalMinSec = it) }
+            IntField("领取成功后等待（秒，默认 210）", draft.intervalInitSec) { draft = draft.copy(intervalInitSec = it) }
+            IntField("未分发时每次减少（秒，默认 30）", draft.intervalStepSec) { draft = draft.copy(intervalStepSec = it) }
+            IntField("最短等待（秒，默认 60）", draft.intervalMinSec) { draft = draft.copy(intervalMinSec = it) }
             IntField("单任务失败重试次数", draft.retryCount) { draft = draft.copy(retryCount = it) }
             LongField("页面加载超时（ms）", draft.pageLoadTimeoutMs) { draft = draft.copy(pageLoadTimeoutMs = it) }
             LongField("加载后等待分发窗口（ms）", draft.waitAfterLoadMs) { draft = draft.copy(waitAfterLoadMs = it) }
@@ -167,7 +167,7 @@ fun SettingsScreen(vm: AppViewModel) {
             )
             SwitchRow("运行时保持唤醒（PARTIAL_WAKE_LOCK）", draft.keepAwake) { draft = draft.copy(keepAwake = it) }
             SwitchRow("启动时自动恢复上次进行中的分组", draft.autoResumeOnLaunch) { draft = draft.copy(autoResumeOnLaunch = it) }
-            SwitchRow("流程失败时按退避策略冷却", draft.backoffOnFlowFailure) { draft = draft.copy(backoffOnFlowFailure = it) }
+            SwitchRow("其他流程失败也按步长减少等待（默认关：只有未分发才递减）", draft.backoffOnFlowFailure) { draft = draft.copy(backoffOnFlowFailure = it) }
             SwitchRow("新任务首轮立即执行", draft.firstRunImmediately) { draft = draft.copy(firstRunImmediately = it) }
             SwitchRow("保留改密前初始密码", draft.keepInitPassword) { draft = draft.copy(keepInitPassword = it) }
             SwitchRow("任务结束后清理槽位会话", draft.clearSlotOnTaskEnd) { draft = draft.copy(clearSlotOnTaskEnd = it) }
@@ -180,10 +180,11 @@ fun SettingsScreen(vm: AppViewModel) {
         }
 
         // ---------------- 领取流程（V1.02） ----------------
-        SectionCard("领取流程（V1.05 自动登录弹窗）") {
+        SectionCard("领取流程（V1.06 自动登录弹窗）") {
             Text(
                 "自动登录弹窗（默认）：打开站点不操作登录页 → 等「您已成功注册」弹窗提取账密 → 点右上角图标小叉关闭（OCR 兜底）" +
-                    " → 回到漫画首页后点底部「我的」→ 在我的页核对登录态 → 系统设置 → 密码修改 → 只填两个密码框（小组密码）→ 确认修改 → 捕获「修改成功」→ 我的页定位退出登录按钮并滚动到视口内（兼容内层滚动容器）→ 退出登录。",
+                    " → 回到漫画首页后点底部「我的」→ 在我的页核对登录态 → 系统设置 → 密码修改 → 只填两个密码框（小组密码）→ 确认修改 → 捕获「修改成功」→ 我的页定位退出登录按钮并滚动到视口内（兼容内层滚动容器）→ 退出登录" +
+                    " → 刷新并关闭页面，等待 3 分 30 秒后重新打开检查分发；未分发则关闭页面等待 3 分钟，之后每次减少 30 秒，最低 1 分钟。",
                 style = MaterialTheme.typography.bodySmall,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

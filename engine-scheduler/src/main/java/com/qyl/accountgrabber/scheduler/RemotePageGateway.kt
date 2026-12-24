@@ -97,6 +97,16 @@ class RemotePageGateway(
         false
     }
 
+    override suspend fun refresh(): Boolean {
+        val resp = callSoft(WorkerProtocol.T_REFRESH, "{}", 12000) ?: return false
+        return resp.data == "true"
+    }
+
+    override suspend fun closePage(): Boolean {
+        val resp = callSoft(WorkerProtocol.T_CLOSE_PAGE, "{}", 8000) ?: return false
+        return resp.data == "true"
+    }
+
     override suspend fun scrollToBottom(): Boolean {
         val resp = callSoft(WorkerProtocol.T_SCROLL_BOTTOM, "{}", 8000) ?: return false
         return resp.data == "true"

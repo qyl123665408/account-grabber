@@ -26,7 +26,7 @@ data class AppConfig(
     val settleQuietMs: Long = 500,
     val keepAwake: Boolean = true,
     val autoResumeOnLaunch: Boolean = true,
-    val backoffOnFlowFailure: Boolean = true,
+    val backoffOnFlowFailure: Boolean = false,
     val firstRunImmediately: Boolean = true,
     val keepInitPassword: Boolean = true,
     val clearSlotOnTaskEnd: Boolean = false,

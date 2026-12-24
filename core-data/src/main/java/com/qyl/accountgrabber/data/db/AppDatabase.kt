@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [GroupEntity::class, AccountEntity::class, TaskEntity::class, ConfigEntity::class, LogEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -35,10 +35,22 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** V1.06：旧配置把等待间隔保存成了调试值 15/10/10 秒，迁移回设计值 3.5 分钟/30 秒/1 分钟 */
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "UPDATE configs SET interval_init_sec = 210, interval_step_sec = 30, interval_min_sec = 60, " +
+                        "backoff_on_flow_failure = 0 WHERE interval_init_sec = 15 AND interval_step_sec = 10 AND interval_min_sec = 10"
+                )
+                // 仅未分发（未出现注册成功弹窗）才递减等待时间；旧默认值 true 会连其他失败一起递减
+                db.execSQL("UPDATE configs SET backoff_on_flow_failure = 0 WHERE backoff_on_flow_failure = 1")
+            }
+        }
+
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, DB_NAME)
                 .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .fallbackToDestructiveMigrationOnDowngrade()
                 .build()
     }

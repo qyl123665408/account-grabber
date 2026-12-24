@@ -113,6 +113,12 @@ interface PageGateway {
     suspend fun screenshot(): String?
     suspend fun clearSession(): Boolean
 
+    /** 刷新当前页面（退出登录后刷新再关闭页面用）；默认假实现返回 false */
+    suspend fun refresh(): Boolean = false
+
+    /** 关闭当前槽位页面（保留 Cookie/Profile，仅销毁 WebView）；默认假实现返回 false */
+    suspend fun closePage(): Boolean = false
+
     /** 滚动到页面底部（我的页懒加载退出入口用）；默认假实现返回 false */
     suspend fun scrollToBottom(): Boolean = false
 

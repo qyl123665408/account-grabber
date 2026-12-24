@@ -181,6 +181,23 @@ class WebPage(
         )
     }
 
+    /** 刷新当前页并等待 onPageFinished（退出登录确认后刷新页面再关闭用） */
+    suspend fun refresh(timeoutMs: Long = 6000): Boolean = withContext(Dispatchers.Main.immediate) {
+        if (webView.url.isNullOrEmpty()) return@withContext false
+        val deferred = CompletableDeferred<LoadResult>()
+        loadDeferred = deferred
+        try {
+            webView.stopLoading()
+            webView.reload()
+        } catch (_: Throwable) {
+            loadDeferred = null
+            return@withContext false
+        }
+        val result = withTimeoutOrNull(timeoutMs.coerceAtLeast(1000)) { deferred.await() }
+        loadDeferred = null
+        result?.ok == true
+    }
+
     /** 执行 JS 并返回原始回传字符串（由 Android evaluateJavascript 做 JSON 编码） */
     suspend fun evaluateJsRaw(script: String, timeoutMs: Long = 8000): String? = withContext(Dispatchers.Main.immediate) {
         suspendCancellableCoroutine<String?> { cont ->

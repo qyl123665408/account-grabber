@@ -54,6 +54,18 @@ class WebSessionRegistry(
         }
     }
 
+    /** 仅关闭并销毁槽位 WebView，不清 Cookie/存储；下次 load 会按同一 Profile 重新创建页面 */
+    fun closePage(slot: Int): Boolean {
+        val key = effectiveSlot(slot)
+        val page = pages.remove(key) ?: return true
+        return try {
+            page.destroy()
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     fun clearAllPages() {
         val snapshot = pages.values.toList()
         pages.clear()

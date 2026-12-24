@@ -42,6 +42,7 @@ class ConfigValidationTest {
         assertTrue(errs.any { it.contains("步长") })
         assertTrue(errs.any { it.contains("分组大小") })
         assertTrue(errs.any { it.contains("重试") })
+        assertTrue(AppConfig().copy(intervalMinSec = 30).let { AppConfigValidator.validate(it).any { e -> e.contains("最短等待") } })
     }
 
     @Test fun baseUrlMustBeHttpAndNonEmptyToStart() {
