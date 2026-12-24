@@ -190,6 +190,22 @@ class RecognitionTest {
     }
 
     @Test
+    fun associator_button_passwordMaskedInfoDoesNotMatchChangePasswordEntry() {
+        val snap = PageSnapshot(
+            nodes = listOf(
+                node(0, text = "密码：******", rect = PageRect(0f, 80f, 200f, 40f)),
+                node(1, text = "系统设置 ›", tag = "a", rect = PageRect(0f, 600f, 1080f, 56f)),
+            ),
+        )
+        // 账号信息“密码：******”不能作为改密入口；系统设置可以正常找到
+        assertNull(FieldAssociator.findActionButton(snap, rules.settings.changePasswordKeywords, rules = rules.normalize))
+        assertEquals(1, FieldAssociator.findActionButton(snap, listOf("系统设置", "设置"), rules = rules.normalize)?.id)
+        // 截断前缀仍可匹配（“系统设” → “系统设置”），但不能只凭通用前缀“密码”抢匹配
+        val truncated = PageSnapshot(nodes = listOf(node(2, text = "系统设", tag = "a", rect = PageRect(0f, 0f, 100f, 40f))))
+        assertEquals(2, FieldAssociator.findActionButton(truncated, listOf("系统设置"), rules = rules.normalize)?.id)
+    }
+
+    @Test
     fun associator_button_findsLogoutEvenIfEntryAlsoContainsWord() {
         val snap = PageSnapshot(
             nodes = listOf(

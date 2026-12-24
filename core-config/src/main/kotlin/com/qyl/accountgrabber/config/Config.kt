@@ -1,6 +1,7 @@
 package com.qyl.accountgrabber.config
 
 import com.qyl.accountgrabber.model.AppConfig
+import com.qyl.accountgrabber.model.ClaimFlowModes
 import com.qyl.accountgrabber.model.UrlRules
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -48,6 +49,9 @@ object AppConfigValidator {
         if (config.stepTimeoutMs !in 500..120000) errors.add("步骤超时必须在 500–120000 ms")
         if (config.settleQuietMs !in 50..5000) errors.add("DOM 静默窗口必须在 50–5000 ms")
         if (config.evidenceRetentionDays !in 1..365) errors.add("证据保留天数必须在 1–365")
+        if (config.claimFlowMode !in ClaimFlowModes.all) errors.add("领取流程模式 claimFlowMode 只能是 autoLoginPopup 或 formLogin")
+        if (config.claimPopupTimeoutMs !in 1000..120000) errors.add("弹窗等待超时 claimPopupTimeoutMs 必须在 1000–120000 ms")
+        if (config.claimPopupCloseTimeoutMs !in 500..60000) errors.add("弹窗关闭超时 claimPopupCloseTimeoutMs 必须在 500–60000 ms")
         if (config.updateCheckIntervalHours !in 1..168) errors.add("自动检查更新间隔必须在 1–168 小时")
         if (config.baseUrl.isNotBlank() && !UrlRules.isHttpUrl(config.baseUrl)) {
             errors.add("网站地址 baseUrl 必须是以 http:// 或 https:// 开头的合法地址")
@@ -78,7 +82,7 @@ object AppConfigValidator {
 object RuleValidator {
 
     private val allowedKeys = setOf(
-        "schemaVersion", "normalize", "distribution", "login", "settings", "changePassword", "logout"
+        "schemaVersion", "normalize", "distribution", "login", "settings", "changePassword", "logout", "claim"
     )
 
     fun validate(text: String): ValidationResult {
@@ -136,6 +140,55 @@ object RuleValidator {
                 validateStringList(el, "loggedOutMarkers", "logout.loggedOutMarkers", errors)
             }
         } ?: errors.add("缺少 logout 节点")
+
+        // claim 块为 V1.02 新增，可缺省（旧 rules.json 仍合法，内存使用默认值）
+        root["claim"]?.let { el ->
+            if (el !is JsonObject) {
+                errors.add("claim 必须是对象")
+            } else {
+                el["popup"]?.let { p ->
+                    if (p !is JsonObject) errors.add("claim.popup 必须是对象") else {
+                        validateStringList(p, "markers", "claim.popup.markers", errors)
+                        validateRegexList(p, "accountRegex", "claim.popup.accountRegex", errors)
+                        validateRegexList(p, "passwordRegex", "claim.popup.passwordRegex", errors)
+                        p["close"]?.let { c ->
+                            if (c !is JsonObject) errors.add("claim.popup.close 必须是对象") else {
+                                c["iconMode"]?.let { v -> if (v !is JsonPrimitive || v.isString) errors.add("claim.popup.close.iconMode 必须是布尔值") }
+                                validateStringList(c, "ariaLabels", "claim.popup.close.ariaLabels", errors)
+                                validateStringList(c, "ocrTokens", "claim.popup.close.ocrTokens", errors)
+                                c["ocrFallback"]?.let { v -> if (v !is JsonPrimitive || v.isString) errors.add("claim.popup.close.ocrFallback 必须是布尔值") }
+                            }
+                        }
+                    }
+                }
+                el["changePasswordForm"]?.let { c ->
+                    if (c !is JsonObject) errors.add("claim.changePasswordForm 必须是对象") else {
+                        validateStringList(c, "entry", "claim.changePasswordForm.entry", errors)
+                        validateStringList(c, "pageMarkers", "claim.changePasswordForm.pageMarkers", errors)
+                        validateStringList(c, "submitButtons", "claim.changePasswordForm.submitButtons", errors)
+                        validateStringList(c, "successMarkers", "claim.changePasswordForm.successMarkers", errors)
+                        validateStringList(c, "passwordFieldRoles", "claim.changePasswordForm.passwordFieldRoles", errors)
+                        c["keepAccountField"]?.let { v -> if (v !is JsonPrimitive || v.isString) errors.add("claim.changePasswordForm.keepAccountField 必须是布尔值") }
+                    }
+                }
+                el["autoLogin"]?.let { a ->
+                    if (a !is JsonObject) errors.add("claim.autoLogin 必须是对象") else {
+                        validateStringList(a, "loggedInMarkers", "claim.autoLogin.loggedInMarkers", errors)
+                        validateStringList(a, "loggedOutMarkers", "claim.autoLogin.loggedOutMarkers", errors)
+                    }
+                }
+                el["navigation"]?.let { n ->
+                    if (n !is JsonObject) errors.add("claim.navigation 必须是对象") else {
+                        validateStringList(n, "homeTab", "claim.navigation.homeTab", errors)
+                        validateStringList(n, "mineTab", "claim.navigation.mineTab", errors)
+                        validateStringList(n, "settingsEntry", "claim.navigation.settingsEntry", errors)
+                        validateStringList(n, "changePasswordEntry", "claim.navigation.changePasswordEntry", errors)
+                        validateStringList(n, "logoutEntry", "claim.navigation.logoutEntry", errors)
+                        validateStringList(n, "confirm", "claim.navigation.confirm", errors)
+                    }
+                }
+            }
+        }
 
         val unknown = root.keys - allowedKeys
         if (unknown.isNotEmpty()) {

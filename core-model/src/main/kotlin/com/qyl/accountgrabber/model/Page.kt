@@ -121,4 +121,7 @@ interface PageGateway {
 
     /** 设置 window.confirm 自动确认策略（DialogAutoConfirm.OFF / LOGOUT_SWITCH）；默认不支持 */
     suspend fun setDialogAutoConfirm(mode: String): Boolean = false
+
+    /** 按 CSS 坐标点击（OCR 兜底点弹窗图标小叉用）；默认不支持 */
+    suspend fun tapAt(x: Float, y: Float, viewportWidth: Float): Boolean = false
 }

@@ -35,9 +35,24 @@ data class AppConfig(
     val rulesFile: String = "files/rules.json",
     val mockEnabled: Boolean = true,
     val isolationBackend: IsolationBackend = IsolationBackend.AUTO,
+    // V1.02 领取流程模式（autoLoginPopup=登录页不操作，等注册成功弹窗；formLogin=旧版登录表单流程）
+    val claimFlowMode: String = ClaimFlowModes.AUTO_LOGIN_POPUP,
+    val claimPopupTimeoutMs: Long = 20000,
+    val claimPopupCloseTimeoutMs: Long = 5000,
+    val claimPopupCloseOcrFallback: Boolean = true,
+    val claimAllowLoginFormFallback: Boolean = false,
+    val claimNormalizeBeforeLogout: Boolean = true,
+    val claimPersistPopupDraft: Boolean = false,
     // V1.1 / V1.2 检查更新
     val updateCheckEnabled: Boolean = true,
     val updateCheckIntervalHours: Int = 24,
     val updateCdnBaseUrl: String = "",
     val updateManifestUrl: String = "",
 )
+
+/** 领取流程模式取值（计划书 1.02） */
+object ClaimFlowModes {
+    const val AUTO_LOGIN_POPUP = "autoLoginPopup"
+    const val FORM_LOGIN = "formLogin"
+    val all: Set<String> = setOf(AUTO_LOGIN_POPUP, FORM_LOGIN)
+}

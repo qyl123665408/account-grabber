@@ -159,7 +159,8 @@ object FieldAssociator {
                         val extra = text.length - k.length
                         if (extra > 16) null else 150 - extra * 3
                     }
-                    k.startsWith(text) && text.length >= 2 -> 90
+                    // 仅允许关键词被截断约 1/3 以内的前缀匹配；避免账号信息“密码：******”被清成“密码”后误配“密码修改”
+                    k.startsWith(text) && text.length >= 2 && text.length * 2 >= k.length + 1 -> 90
                     else -> null
                 }
                 val base = baseRaw ?: continue

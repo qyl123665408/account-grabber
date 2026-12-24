@@ -82,6 +82,26 @@ object TextMatcher {
         )
     }
 
+    /** 按任意账号/密码正则从文本提取（弹窗/OCR 复用）：依次折叠空白、去空白两种文本尝试 */
+    fun extractByRegexes(
+        text: String,
+        accountRegex: List<String>,
+        passwordRegex: List<String>,
+        normalizeRules: NormalizeRules = NormalizeRules(),
+    ): DistributionInfo {
+        val collapsed = normalize(text, normalizeRules)
+        val stripped = collapsed.replace(" ", "")
+        val candidates = listOf(collapsed, stripped)
+        var account: String? = null
+        var password: String? = null
+        for (c in candidates) {
+            if (account == null) account = firstMatch(c, accountRegex)
+            if (password == null) password = firstMatch(c, passwordRegex)
+            if (account != null && password != null) break
+        }
+        return DistributionInfo(account = account?.trim(), initPassword = password?.trim(), hasMarker = false)
+    }
+
     private fun firstMatch(text: String, regexes: List<String>): String? {
         for (pattern in regexes) {
             try {

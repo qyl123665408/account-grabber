@@ -88,10 +88,12 @@ class AuthFlowTest {
         checked: Boolean = false,
         className: String = "",
         inputValue: String = "",
+        obscured: Boolean = false,
     ): PageNode = PageNode(
         id = id, text = text, label = label, tag = tag, type = type, className = className, checked = checked,
         inDialog = inDialog, clickable = clickable, inBar = inBar, rect = PageRect(x, y, w, h),
         visible = true, enabled = true, editable = editable, inputValue = inputValue, inViewport = inViewport,
+        obscured = obscured,
     )
 
     private fun snap(nodes: List<PageNode>, pageText: String = nodes.joinToString(" ") { it.text }) =
@@ -368,5 +370,146 @@ class AuthFlowTest {
         assertTrue("应能退出", ok)
         assertEquals(listOf(31, 21, 22), gw.tapped)
         assertTrue("回退一次", gw.softCalls.contains("goBack"))
+    }
+
+    // ---------------- 1.02 logoutForClaim（改密后只走页面级退出登录） ----------------
+
+    @Test
+    fun `logoutForClaim normalizes subpage to me page scrolls and clicks page level logout not switch account`() {
+        val time = FakeTime()
+        val gw = FakeGateway(settingsSnap())
+        val meTop = mePageWithOffscreenLogout().copy(finalUrl = "https://demo.example/me", pageText = "mock_user_001 密码 ****** 任务中心 系统设置 加入代理 首页 我的")
+        val meScrolled = snap(
+            listOf(
+                node(20, text = "mock_user_001", x = 40f, y = 20f),
+                node(21, text = "系统设置 ›", tag = "a", className = "cell", clickable = true, x = 0f, y = 200f, w = 1080f, h = 56f),
+                node(22, text = "退出登录", tag = "button", clickable = true, x = 80f, y = 900f, w = 920f, h = 52f),
+                node(23, text = "我的", tag = "a", clickable = true, x = 900f, y = 1860f, w = 180f, h = 56f, inBar = true),
+            ),
+            pageText = "mock_user_001 密码 ****** 任务中心 系统设置 加入代理 退出登录 首页 我的",
+        ).copy(finalUrl = "https://demo.example/me")
+        val loggedOut = snap(
+            listOf(
+                node(80, text = "请登录", x = 40f, y = 120f),
+                node(81, text = "系统设置 ›", tag = "a", className = "cell", clickable = true, x = 0f, y = 600f, w = 1080f, h = 56f),
+                node(23, text = "我的", tag = "a", clickable = true, x = 900f, y = 1860f, w = 180f, h = 56f, inBar = true),
+            ),
+            pageText = "请登录 密码：请登录 任务中心 系统设置 首页 我的",
+        ).copy(finalUrl = "https://demo.example/me")
+
+        gw.backSupported = true
+        gw.scrollSupported = true
+        gw.onBack = { gw.snapshot = meTop }
+        gw.onScroll = {
+            if (gw.snapshot.finalUrl.endsWith("/me")) gw.snapshot = meScrolled
+        }
+        gw.onTap = { id -> if (id == 22) gw.snapshot = loggedOut }
+
+        val flow = newFlow(gw, time)
+        val ok = kotlinx.coroutines.runBlocking { flow.logoutForClaim(timeoutMs = 9000, normalizeBeforeLogout = true) }
+        assertTrue(ok)
+        assertTrue("无底部导航的设置页应先历史回退到我的页", gw.softCalls.contains("goBack"))
+        assertTrue("应滚到底找页面级退出登录", gw.softCalls.contains("scrollToBottom"))
+        assertEquals(listOf(22), gw.tapped)
+        assertFalse("绝不能点系统设置里的「更换帐号」", gw.tapped.contains(31))
+        assertEquals(listOf(DialogAutoConfirm.LOGOUT_SWITCH, DialogAutoConfirm.OFF), gw.dialogModes)
+    }
+
+    @Test
+    fun `logoutForClaim times out without ever clicking switch account entry`() {
+        val time = FakeTime()
+        val stuck = snap(
+            listOf(
+                node(30, text = "密码修改 ›", tag = "a", className = "cell", clickable = true, x = 0f, y = 120f, w = 1080f, h = 56f),
+                node(31, text = "更换帐号 ›", tag = "a", className = "cell", clickable = true, x = 0f, y = 200f, w = 1080f, h = 56f),
+                node(23, text = "我的", tag = "a", clickable = true, x = 900f, y = 1860f, w = 180f, h = 56f, inBar = true),
+            ),
+            pageText = "系统设置 密码修改 更换帐号 首页 我的",
+        )
+        val gw = FakeGateway(stuck)
+        gw.scrollSupported = true
+        val flow = newFlow(gw, time)
+        try {
+            kotlinx.coroutines.runBlocking { flow.logoutForClaim(timeoutMs = 3000, normalizeBeforeLogout = true) }
+            fail("找不到页面级退出登录入口应失败")
+        } catch (e: AuthException) {
+            assertTrue(e.message!!.contains("不点更换帐号"))
+        }
+        assertFalse("超时也不能把「更换帐号」当退出登录点", gw.tapped.contains(31))
+        assertEquals(listOf(DialogAutoConfirm.LOGOUT_SWITCH, DialogAutoConfirm.OFF), gw.dialogModes)
+    }
+
+    @Test
+    fun `logoutForClaim does not spam logout clicks while page snapshot keeps changing before navigation commits`() {
+        val time = FakeTime()
+        val base = mePageWithOffscreenLogout()
+        val me = base.copy(
+            finalUrl = "https://demo.example/me",
+            pageText = "mock_user_001 密码 ****** 退出登录 首页 我的",
+            nodes = base.nodes.filter { it.id != 23 }.map { if (it.id == 22) it.copy(inViewport = true) else it },
+        )
+        val gw = FakeGateway(me)
+        var n = 0
+        gw.onTap = { id ->
+            if (id == 22) {
+                n += 1
+                // 模拟点击后页面进入提交/过渡态：签名变了但仍看到同一个退出按钮
+                gw.snapshot = me.copy(nodes = me.nodes + node(900 + n, text = "正在退出…", x = 10f, y = 10f, w = 120f, h = 20f))
+            }
+        }
+        val flow = newFlow(gw, time)
+        try {
+            kotlinx.coroutines.runBlocking { flow.logoutForClaim(timeoutMs = 6000, normalizeBeforeLogout = false) }
+            fail("一直停在带退出按钮的过渡页应超时")
+        } catch (e: AuthException) {
+            assertTrue(e.message!!.contains("不点更换帐号"))
+        }
+        val clicks = gw.tapped.count { it == 22 }
+        assertTrue("同一次退出不能连续刷点击（实际 $clicks 次）：${gw.tapped}", clicks in 1..3)
+        assertEquals(listOf(DialogAutoConfirm.LOGOUT_SWITCH, DialogAutoConfirm.OFF), gw.dialogModes)
+    }
+
+    @Test
+    fun `logoutForClaim closes visible registration popup overlay before clicking obscured logout button`() {
+        val time = FakeTime()
+        val cleanMe = snap(
+            listOf(
+                node(20, text = "mock_user_001", x = 40f, y = 120f),
+                node(22, text = "退出登录", tag = "button", clickable = true, x = 80f, y = 1300f, w = 920f, h = 52f),
+                node(23, text = "我的", tag = "a", clickable = true, x = 900f, y = 1800f, w = 180f, h = 56f, inBar = true),
+            ),
+            pageText = "mock_user_001 密码 ****** 退出登录 首页 我的",
+        ).copy(finalUrl = "https://demo.example/me")
+        val popupMe = snap(
+            listOf(
+                node(40, text = "您已成功注册！", inDialog = true, x = 60f, y = 500f, w = 900f, h = 80f),
+                node(41, text = "账号：mock_user_001 密码：Init@123456 请截图保存，防止账号丢失！", inDialog = true, x = 60f, y = 600f, w = 900f, h = 160f),
+                node(42, text = "", label = "关闭", className = "popup-close", tag = "span", clickable = true, inDialog = true, x = 940f, y = 480f, w = 60f, h = 60f),
+                node(43, text = "我已截图", tag = "button", clickable = true, inDialog = true, x = 80f, y = 1000f, w = 920f, h = 60f),
+                node(20, text = "mock_user_001", x = 40f, y = 120f),
+                node(22, text = "退出登录", tag = "button", clickable = true, x = 80f, y = 1300f, w = 920f, h = 52f, obscured = true),
+                node(23, text = "我的", tag = "a", clickable = true, x = 900f, y = 1800f, w = 180f, h = 56f, inBar = true),
+            ),
+            pageText = "您已成功注册！ 账号：mock_user_001 密码：Init@123456 请截图保存，防止账号丢失！ 我已截图 mock_user_001 退出登录 我的",
+        ).copy(finalUrl = "https://demo.example/me")
+        val loggedOut = snap(
+            listOf(
+                node(80, text = "请登录", x = 40f, y = 120f),
+                node(23, text = "我的", tag = "a", clickable = true, x = 900f, y = 1800f, w = 180f, h = 56f, inBar = true),
+            ),
+            pageText = "请登录 密码：请登录 我的",
+        ).copy(finalUrl = "https://demo.example/loggedout")
+        val gw = FakeGateway(popupMe)
+        gw.onTap = { id ->
+            when (id) {
+                42 -> gw.snapshot = cleanMe
+                22 -> gw.snapshot = loggedOut
+            }
+        }
+        val flow = newFlow(gw, time)
+        val ok = kotlinx.coroutines.runBlocking { flow.logoutForClaim(timeoutMs = 9000, normalizeBeforeLogout = true) }
+        assertTrue(ok)
+        assertEquals("应先点弹窗小叉再点未被遮挡的退出登录，不点「我已截图」", listOf(42, 22), gw.tapped)
+        assertEquals(listOf(DialogAutoConfirm.LOGOUT_SWITCH, DialogAutoConfirm.OFF), gw.dialogModes)
     }
 }

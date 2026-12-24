@@ -1,10 +1,12 @@
 package com.qyl.accountgrabber.flow
 
 import com.qyl.accountgrabber.model.AccountRepository
+import com.qyl.accountgrabber.model.ClaimFlowModes
 import com.qyl.accountgrabber.model.FailureType
 import com.qyl.accountgrabber.model.LogLevel
 import com.qyl.accountgrabber.model.OcrMode
 import com.qyl.accountgrabber.model.PageGateway
+import com.qyl.accountgrabber.model.PageNode
 import com.qyl.accountgrabber.model.PageSnapshot
 import com.qyl.accountgrabber.model.Rules
 import com.qyl.accountgrabber.model.SystemTimeSource
@@ -16,14 +18,23 @@ import com.qyl.accountgrabber.recognition.DistributionInfo
 import com.qyl.accountgrabber.recognition.DomTextRecognizer
 import com.qyl.accountgrabber.recognition.FieldAssociator
 import com.qyl.accountgrabber.recognition.OcrPort
+import com.qyl.accountgrabber.recognition.OcrToken
+import com.qyl.accountgrabber.recognition.PopupRecognizer
 import com.qyl.accountgrabber.recognition.RecognitionPort
 import com.qyl.accountgrabber.recognition.TextMatcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 /**
- * 单次领取流程（计划书 4.2–4.4）：加载 → 残留登录态预检 → 等待分发 → 登录 → 系统设置 → 改密 → 退出 → 落库。
- * 每步失败重试 retryCount 次；重试耗尽采集证据（截图 + 页面文本）并按失败分类写日志/failed 账号。
+ * 单次领取流程（计划书 4.2–4.4 + 1.02 自动登录弹窗改造）：
+ *
+ * 默认 claimFlowMode=autoLoginPopup：
+ *   加载（登录页不操作）→ 等注册成功弹窗（账号/密码）→ 提取 → 点击右上角图标小叉关闭（OCR 兜底）
+ *   → 核对自动登录态 → 我的 → 系统设置 → 密码修改 → 填新密码/确认新密码（小组密码）→ 确认修改
+ *   → 检测到“修改成功”提示后立即退出登录（我的 → 滚到底 → 退出登录，不用更换帐号）→ 落库。
+ *
+ * claimFlowMode=formLogin：保留旧版「分发信息 + 登录表单」流程，兼容旧站点与 1.03 后续扩展。
+ * 每步失败重试 retryCount 次；重试耗尽采集证据并写日志/failed 账号。
  */
 class ClaimFlow(
     private val gateway: PageGateway,
@@ -32,6 +43,7 @@ class ClaimFlow(
     private val recognition: RecognitionPort = DomTextRecognizer(),
     private val ocr: OcrPort? = null,
     private val time: TimeSource = SystemTimeSource,
+    private val pause: suspend (Long) -> Unit = { delay(it) },
 ) {
 
     private class RunState(val ctx: ClaimContext, val auth: AuthFlow) {
@@ -42,6 +54,8 @@ class ClaimFlow(
         var dist: DistributionInfo? = null
         var loginAttempted: Boolean = false
         var accountRowSaved: Boolean = false
+        var passwordChanged: Boolean = false
+        val popupMode: Boolean get() = ctx.config.claimFlowMode != ClaimFlowModes.FORM_LOGIN
     }
 
     suspend fun run(ctx: ClaimContext): ClaimOutcome {
@@ -49,6 +63,7 @@ class ClaimFlow(
             gateway = gateway,
             rules = ctx.rules,
             time = time,
+            pause = pause,
             log = { tag, msg ->
                 try {
                     trace.log(LogLevel.INFO, tag, msg, ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot)
@@ -59,56 +74,7 @@ class ClaimFlow(
         val st = RunState(ctx, auth)
         return try {
             setState(st, TaskState.PREPARE)
-            // 步骤 0–2：加载 + 残留登录态预检 + 等待分发（失败按重试次数重载重试）
-            val dist = RetryPolicy.run(
-                retryCount = ctx.config.retryCount,
-                onAttemptFailed = { a, t, f -> onAttemptFailed(st, TaskState.PREPARE, a, t, f) },
-            ) { _ ->
-                doLoad(st)
-                awaitDistribution(st)
-            }
-            st.dist = dist
-            trace.log(
-                LogLevel.INFO, "AWAIT_DISTRIBUTION",
-                "识别到分发信息：账号=${trace.maskAccount(dist.account)}，初始密码=***（长度 ${dist.initPassword?.length ?: 0}）",
-                groupId = ctx.group.id, taskId = ctx.task.id, attemptId = ctx.attemptId, slot = ctx.slot,
-            )
-            // 步骤 3：登录
-            runLogin(st)
-            // 步骤 4：进入系统设置 → 修改密码
-            runOpenSettings(st)
-            // 步骤 5：修改密码
-            runChangePassword(st)
-            // 步骤 6：退出登录
-            runLogout(st)
-            // 步骤 7：落库（事务：成功账号 + 组满校验）
-            setState(st, TaskState.SAVE_SUCCESS)
-            val password = ctx.group.groupPassword
-            val res = accountRepo.saveSuccess(
-                groupId = ctx.group.id,
-                username = dist.account!!,
-                password = password,
-                initPassword = if (ctx.config.keepInitPassword) dist.initPassword else null,
-                createdAt = time.now(),
-                sourceTaskId = ctx.task.id,
-                sourceSlot = ctx.slot,
-                attemptId = ctx.attemptId,
-            )
-            trace.log(
-                LogLevel.INFO, "SAVE_SUCCESS",
-                "领取成功：账号=${trace.maskAccount(dist.account)}，分组进度 ${res.groupSuccessCount}/${ctx.group.sizeLimit}" +
-                    if (res.groupCompleted) "（已满一组）" else "",
-                groupId = ctx.group.id, taskId = ctx.task.id, attemptId = ctx.attemptId, slot = ctx.slot,
-            )
-            ctx.onState(TaskState.SAVE_SUCCESS, "SAVE_SUCCESS")
-            ClaimOutcome(
-                attemptId = ctx.attemptId,
-                result = ClaimResult.SUCCESS,
-                account = dist.account,
-                initPassword = dist.initPassword,
-                groupCompleted = res.groupCompleted,
-                groupSuccessCount = res.groupSuccessCount,
-            )
+            if (st.popupMode) runPopupClaim(st) else runFormClaim(st)
         } catch (c: CancellationException) {
             throw c
         } catch (f: StepFailure) {
@@ -118,7 +84,588 @@ class ClaimFlow(
         }
     }
 
-    // ---------------- 步骤 0–2 ----------------
+    // ---------------- 旧版表单登录流程（claimFlowMode=formLogin，保持兼容） ----------------
+
+    private suspend fun runFormClaim(st: RunState): ClaimOutcome {
+        val ctx = st.ctx
+        // 步骤 0–2：加载 + 残留登录态预检 + 等待分发（失败按重试次数重载重试）
+        val dist = RetryPolicy.run(
+            retryCount = ctx.config.retryCount,
+            onAttemptFailed = { a, t, f -> onAttemptFailed(st, TaskState.PREPARE, a, t, f) },
+        ) { _ ->
+            doLoad(st)
+            awaitDistribution(st)
+        }
+        st.dist = dist
+        trace.log(
+            LogLevel.INFO, "AWAIT_DISTRIBUTION",
+            "识别到分发信息：账号=${trace.maskAccount(dist.account)}，初始密码=***（长度 ${dist.initPassword?.length ?: 0}）",
+            groupId = ctx.group.id, taskId = ctx.task.id, attemptId = ctx.attemptId, slot = ctx.slot,
+        )
+        runLogin(st)
+        runOpenSettings(st)
+        runChangePassword(st)
+        runLogout(st)
+        return saveClaimSuccess(st, dist)
+    }
+
+    // ---------------- 1.02 默认流程：自动登录弹窗 ----------------
+
+    private suspend fun runPopupClaim(st: RunState): ClaimOutcome {
+        val ctx = st.ctx
+        val dist = RetryPolicy.run(
+            retryCount = ctx.config.retryCount,
+            onAttemptFailed = { a, t, f -> onAttemptFailed(st, TaskState.AWAIT_DISTRIBUTION, a, t, f) },
+        ) { _ ->
+            doLoadPopup(st)
+            awaitPopup(st)
+        }
+        st.dist = dist
+        // 分发成功即自动登录（不再填写登录表单）；失败时清理阶段需要按已登录处理
+        st.loginAttempted = true
+        closePopup(st)
+        verifyAutoLogin(st)
+        runPopupOpenSettings(st)
+        runPopupChangePassword(st)
+        runPopupLogout(st)
+        return saveClaimSuccess(st, dist)
+    }
+
+    private suspend fun saveClaimSuccess(st: RunState, dist: DistributionInfo): ClaimOutcome {
+        val ctx = st.ctx
+        setState(st, TaskState.SAVE_SUCCESS)
+        val password = ctx.group.groupPassword
+        val res = accountRepo.saveSuccess(
+            groupId = ctx.group.id,
+            username = dist.account!!,
+            password = password,
+            initPassword = if (ctx.config.keepInitPassword) dist.initPassword else null,
+            createdAt = time.now(),
+            sourceTaskId = ctx.task.id,
+            sourceSlot = ctx.slot,
+            attemptId = ctx.attemptId,
+        )
+        trace.log(
+            LogLevel.INFO, "SAVE_SUCCESS",
+            "领取成功：账号=${trace.maskAccount(dist.account)}，分组进度 ${res.groupSuccessCount}/${ctx.group.sizeLimit}" +
+                if (res.groupCompleted) "（已满一组）" else "",
+            groupId = ctx.group.id, taskId = ctx.task.id, attemptId = ctx.attemptId, slot = ctx.slot,
+        )
+        ctx.onState(TaskState.SAVE_SUCCESS, "SAVE_SUCCESS")
+        return ClaimOutcome(
+            attemptId = ctx.attemptId,
+            result = ClaimResult.SUCCESS,
+            account = dist.account,
+            initPassword = dist.initPassword,
+            groupCompleted = res.groupCompleted,
+            groupSuccessCount = res.groupSuccessCount,
+        )
+    }
+
+    // ---------------- 弹窗流程：步骤 0–2 加载 / 残留登录态 / 等弹窗 / 提取 ----------------
+
+    private suspend fun loadUrlOrThrow(st: RunState, url: String, prefix: String) {
+        val ctx = st.ctx
+        val loadRes = gateway.load(url, ctx.config.pageLoadTimeoutMs)
+        if (!loadRes.ok) {
+            throw StepFailure(TaskState.PREPARE, FailureClassifier.fromLoadError(loadRes.error), "$prefix：${loadRes.error ?: "unknown"}")
+        }
+        val httpError = loadRes.httpError
+        if (httpError != null && httpError >= 400) {
+            throw StepFailure(TaskState.PREPARE, FailureType.NETWORK_ERROR, "$prefix HTTP $httpError")
+        }
+    }
+
+    private suspend fun doLoadPopup(st: RunState) {
+        val ctx = st.ctx
+        val rules = st.rules
+        setState(st, TaskState.PREPARE)
+        val base = UrlRules.normalizeBase(ctx.config.baseUrl)
+        val url = if (base.endsWith("/")) base else "$base/"
+        loadUrlOrThrow(st, url, "页面加载失败")
+        var snap = gateway.snapshot()
+        if (PopupRecognizer.isVisible(snap, rules)) return
+
+        // 登录页不操作；弹窗可能晚于页面加载出现（延迟渲染），先给一个短观察窗
+        val grace = minOf(1500L, ctx.config.claimPopupTimeoutMs.coerceAtLeast(500))
+        val graceDeadline = time.now() + grace
+        while (time.now() < graceDeadline) {
+            if (PopupRecognizer.isVisible(snap, rules)) return
+            pause(200)
+            snap = gateway.snapshot()
+        }
+        if (PopupRecognizer.isVisible(snap, rules)) return
+
+        // 无弹窗但已是登录态：上次失败残留的旧账号，先退出/清会话再重开站点（F-11）
+        if (PopupRecognizer.isAutoLoggedIn(snap, rules) || AuthRecognizer.isLoggedIn(snap, rules)) {
+            trace.log(
+                LogLevel.WARN, "PREPARE", "检测到残留登录态且无注册弹窗，先退出登录后重新打开站点",
+                ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+            )
+            val loggedOut = try {
+                st.auth.logoutForClaim(
+                    timeoutMs = minOf(ctx.config.stepTimeoutMs, 8000L).coerceAtLeast(3000L),
+                    normalizeBeforeLogout = true,
+                )
+            } catch (_: Throwable) {
+                false
+            }
+            if (!loggedOut) {
+                gateway.clearSession()
+                trace.log(
+                    LogLevel.WARN, "PREPARE", "退出残留登录态失败，已清空槽位会话并重新加载",
+                    ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+                )
+            }
+            loadUrlOrThrow(st, url, "清理残留登录态后重新加载失败")
+            snap = gateway.snapshot()
+            if (PopupRecognizer.isVisible(snap, rules)) return
+            if (PopupRecognizer.isAutoLoggedIn(snap, rules) || AuthRecognizer.isLoggedIn(snap, rules)) {
+                // 刚重新加载尚未出现弹窗的宽限：若整页强标记+账密完整也视为弹窗
+                if (!PopupRecognizer.isVisible(snap, rules)) {
+                    throw StepFailure(TaskState.PREPARE, FailureType.UNKNOWN, "清理残留登录态并重新加载后仍处于旧登录态")
+                }
+            }
+        }
+    }
+
+    private suspend fun awaitPopup(st: RunState): DistributionInfo {
+        val ctx = st.ctx
+        val rules = st.rules
+        setState(st, TaskState.AWAIT_DISTRIBUTION)
+        trace.log(
+            LogLevel.INFO, "CLAIM_WAIT_POPUP",
+            "等待注册成功弹窗（不操作登录页，超时 ${ctx.config.claimPopupTimeoutMs}ms）",
+            ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+        )
+        val deadline = time.now() + ctx.config.claimPopupTimeoutMs.coerceAtLeast(1000)
+        var lastSnap: PageSnapshot = gateway.snapshot()
+        while (!PopupRecognizer.isVisible(lastSnap, rules)) {
+            if (time.now() >= deadline) break
+            pause(250)
+            lastSnap = gateway.snapshot()
+        }
+
+        val info = PopupRecognizer.info(lastSnap, rules)
+        var ext = PopupRecognizer.extract(lastSnap, rules)
+
+        // DOM 提取不完整 → OCR 兜底（仅 auto/ocr 模式）
+        if (!ext.complete && ctx.config.ocrMode != OcrMode.DOM && ocr != null) {
+            val shotPath = try {
+                gateway.screenshot()
+            } catch (_: Throwable) {
+                null
+            }
+            val text = if (shotPath != null) ocr.recognizeText(shotPath) else null
+            if (!text.isNullOrBlank()) {
+                val ocrDist = PopupRecognizer.extractFromText(text, rules)
+                if (ocrDist.complete && (info.visible || PopupRecognizer.textLooksLikePopup(text, rules))) {
+                    ext = DistributionInfo(
+                        account = ext.account ?: ocrDist.account,
+                        initPassword = ext.initPassword ?: ocrDist.initPassword,
+                        hasMarker = true,
+                    )
+                    trace.log(
+                        LogLevel.INFO, "CLAIM_POPUP_EXTRACT", "DOM 未取到完整弹窗账密，OCR 兜底成功",
+                        ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+                    )
+                } else if (ext.anyFound) {
+                    ext = DistributionInfo(
+                        account = ext.account ?: ocrDist.account,
+                        initPassword = ext.initPassword ?: ocrDist.initPassword,
+                        hasMarker = ext.hasMarker || ocrDist.hasMarker,
+                    )
+                }
+            }
+        }
+
+        if (!ext.complete) {
+            if (ext.anyFound) st.dist = ext
+            val strongHit = info.visible || info.hasStrongMarker ||
+                PopupRecognizer.textLooksLikePopup(lastSnap.pageText, rules) ||
+                lastSnap.pageText.contains("成功注册") || lastSnap.pageText.contains("请截图保存")
+            if (strongHit) {
+                throw StepFailure(
+                    TaskState.AWAIT_DISTRIBUTION, FailureType.POPUP_EXTRACT_FAILED,
+                    "注册成功弹窗已出现，但未完整提取到账号与初始密码（弹窗文本长度=${info.text.length}，page=${lastSnap.title}）",
+                )
+            }
+            throw StepFailure(TaskState.AWAIT_DISTRIBUTION, FailureType.NO_DISTRIBUTION, "等待窗口内未出现注册成功弹窗（未识别到分发账号）")
+        }
+        st.dist = ext
+        trace.log(
+            LogLevel.INFO, "CLAIM_POPUP_EXTRACT",
+            "已从注册成功弹窗提取：账号=${trace.maskAccount(ext.account)}，初始密码=***（长度 ${ext.initPassword?.length ?: 0}）",
+            ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+        )
+        return ext
+    }
+
+    // ---------------- 弹窗关闭（图标小叉 → OCR 坐标兜底） ----------------
+
+    private suspend fun waitPopupGone(st: RunState, timeoutMs: Long): Boolean {
+        val rules = st.rules
+        val deadline = time.now() + timeoutMs.coerceAtLeast(300)
+        while (true) {
+            val s = try {
+                gateway.snapshot()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                null
+            }
+            if (s != null && !PopupRecognizer.isVisible(s, rules)) return true
+            if (time.now() >= deadline) return false
+            pause(150)
+        }
+    }
+
+    private suspend fun closePopup(st: RunState) {
+        val ctx = st.ctx
+        val rules = st.rules
+        val snap = gateway.snapshot()
+        val picks = PopupRecognizer.closeCandidates(snap, rules)
+        if (picks.isEmpty()) {
+            trace.log(
+                LogLevel.WARN, "CLAIM_POPUP_CLOSE",
+                "未找到弹窗关闭图标候选（iconMode=${rules.claim.popup.close.iconMode}），将尝试 OCR 兜底",
+                ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+            )
+        } else {
+            trace.log(
+                LogLevel.INFO, "CLAIM_POPUP_CLOSE",
+                "关闭弹窗候选：" + picks.take(3).joinToString("；") { "${it.strategy}(id=${it.node.id},score=${it.score})" },
+                ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+            )
+        }
+        var closed = false
+        var lastStrategy = "无"
+        val tried = mutableSetOf<Int>()
+        for (pick in picks.take(4)) {
+            if (!tried.add(pick.node.id)) continue
+            lastStrategy = pick.strategy
+            if (!tap(st, pick.node.id)) continue
+            if (waitPopupGone(st, ctx.config.claimPopupCloseTimeoutMs)) {
+                closed = true
+                trace.log(
+                    LogLevel.INFO, "CLAIM_POPUP_CLOSE",
+                    "弹窗已关闭：策略=${pick.strategy}，id=${pick.node.id}，score=${pick.score}",
+                    ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+                )
+                break
+            }
+        }
+        if (!closed && rules.claim.popup.close.ocrFallback && ctx.config.claimPopupCloseOcrFallback &&
+            ctx.config.ocrMode != OcrMode.DOM && ocr != null
+        ) {
+            val before = try {
+                gateway.snapshot()
+            } catch (_: Throwable) {
+                snap
+            }
+            val shot = try {
+                gateway.screenshot()
+            } catch (_: Throwable) {
+                null
+            }
+            if (shot != null) {
+                val tokens = try {
+                    ocr.recognizeTokens(shot)
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+                val ocrTokens = (rules.claim.popup.close.ocrTokens + listOf("×", "✕", "✖", "x", "X"))
+                    .map { PopupRecognizer.compact(it).lowercase() }.filter { it.isNotEmpty() }.toSet()
+                val candidates = tokens.filter { t ->
+                    val c = PopupRecognizer.compact(t.text).lowercase()
+                    c.isNotEmpty() && c.length <= 2 && c in ocrTokens
+                }.sortedWith(
+                    compareByDescending<OcrToken> { t ->
+                        val nx = t.cx / t.imageWidth.coerceAtLeast(1)
+                        val ny = t.cy / t.imageHeight.coerceAtLeast(1)
+                        nx - ny
+                    }
+                )
+                val token = candidates.firstOrNull()
+                if (token != null) {
+                    val vw = before.viewportWidth.takeIf { it > 0f } ?: 1080f
+                    val vh = before.viewportHeight.takeIf { it > 0f } ?: 1920f
+                    val cssX = token.cx / token.imageWidth.coerceAtLeast(1) * vw
+                    val cssY = token.cy / token.imageHeight.coerceAtLeast(1) * vh
+                    val tapped = try {
+                        gateway.tapAt(cssX, cssY, vw)
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    if (tapped && waitPopupGone(st, ctx.config.claimPopupCloseTimeoutMs)) {
+                        closed = true
+                        lastStrategy = "OCR:${token.text}"
+                        trace.log(
+                            LogLevel.INFO, "CLAIM_POPUP_CLOSE",
+                            "弹窗已关闭（OCR 兜底）：识别到「${token.text}」像素(${token.cx.toInt()},${token.cy.toInt()}) → 点击 CSS(${cssX.toInt()},${cssY.toInt()})",
+                            ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+                        )
+                    } else {
+                        trace.log(
+                            LogLevel.WARN, "CLAIM_POPUP_CLOSE",
+                            "OCR 兜底识别到「${token.text}」但点击后弹窗未消失",
+                            ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+                        )
+                    }
+                } else {
+                    trace.log(
+                        LogLevel.WARN, "CLAIM_POPUP_CLOSE",
+                        "OCR 未识别到关闭小叉（文本块数=${tokens.size}）",
+                        ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+                    )
+                }
+            }
+        }
+        if (!closed) {
+            throw StepFailure(
+                TaskState.AWAIT_DISTRIBUTION, FailureType.POPUP_CLOSE_FAILED,
+                "点击弹窗关闭图标后弹窗未消失（DOM候选=${picks.size}，最后策略=$lastStrategy）",
+            )
+        }
+        pause(150)
+    }
+
+    // ---------------- 自动登录态核对（不填登录表单） ----------------
+
+    private suspend fun verifyAutoLogin(st: RunState) {
+        val ctx = st.ctx
+        val rules = st.rules
+        trace.log(
+            LogLevel.INFO, "CLAIM_AUTO_LOGIN_CHECK", "检查自动登录态（不填写登录表单）",
+            ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+        )
+        val deadline = time.now() + minOf(ctx.config.stepTimeoutMs, 8000L).coerceAtLeast(1500L)
+        var snap = gateway.snapshot()
+        while (!PopupRecognizer.isAutoLoggedIn(snap, rules)) {
+            if (time.now() >= deadline) break
+            pause(250)
+            snap = gateway.snapshot()
+        }
+        if (!PopupRecognizer.isAutoLoggedIn(snap, rules)) {
+            if (ctx.config.claimAllowLoginFormFallback && st.dist != null) {
+                trace.log(
+                    LogLevel.WARN, "CLAIM_AUTO_LOGIN_CHECK", "未检测到自动登录态，按配置回退旧版登录表单流程",
+                    ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+                )
+                runLogin(st)
+                return
+            }
+            throw StepFailure(
+                TaskState.AWAIT_DISTRIBUTION, FailureType.AUTO_LOGIN_NOT_DETECTED,
+                "关闭注册成功弹窗后未检测到已登录态（页面无「退出登录/系统设置/任务中心」等登录后标志，page=${snap.title}, url=${snap.finalUrl}）",
+            )
+        }
+        trace.log(
+            LogLevel.INFO, "CLAIM_AUTO_LOGIN_CHECK", "已确认自动登录成功（无需填写登录表单）",
+            ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+        )
+    }
+
+    // ---------------- 弹窗流程：步骤 OPEN_MINE → OPEN_SETTINGS → 改密页 ----------------
+
+    private suspend fun runPopupOpenSettings(st: RunState) {
+        val ctx = st.ctx
+        val rules = st.rules
+        val settingsWords = (rules.claim.navigation.settingsEntry + rules.settings.entryKeywords).distinct()
+        val cpWords = (
+            rules.claim.changePasswordForm.entry +
+                rules.settings.changePasswordKeywords +
+                rules.claim.navigation.changePasswordEntry
+            ).distinct()
+        RetryPolicy.run(ctx.config.retryCount, { a, t, f -> onAttemptFailed(st, TaskState.OPEN_SETTINGS, a, t, f) }) { _ ->
+            setState(st, TaskState.OPEN_SETTINGS)
+            var snap = gateway.snapshot()
+            if (PopupRecognizer.isChangePasswordPage(snap, rules)) return@run
+
+            // 1) 如当前不在「我的」页（首页等），先点底部「我的」
+            var settingsNode = FieldAssociator.findActionButton(snap, settingsWords, rules = rules.normalize)
+            var cpNode = FieldAssociator.findActionButton(snap, cpWords, rules = rules.normalize)
+            if (settingsNode == null && cpNode == null) {
+                val meTab = AuthRecognizer.findBottomTab(snap, rules.claim.navigation.mineTab)
+                if (meTab != null) {
+                    trace.log(
+                        LogLevel.INFO, "CLAIM_OPEN_MINE",
+                        "点击底部「${AuthRecognizer.safeTextOf(meTab)}」进入我的页",
+                        ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+                    )
+                    tap(st, meTab.id)
+                    snap = waitSnapshot(st, ctx.config.stepTimeoutMs) { s ->
+                        FieldAssociator.findActionButton(s, settingsWords, rules = rules.normalize) != null ||
+                            FieldAssociator.findActionButton(s, cpWords, rules = rules.normalize) != null ||
+                            PopupRecognizer.isChangePasswordPage(s, rules)
+                    } ?: gateway.snapshot()
+                    settingsNode = FieldAssociator.findActionButton(snap, settingsWords, rules = rules.normalize)
+                    cpNode = FieldAssociator.findActionButton(snap, cpWords, rules = rules.normalize)
+                }
+            }
+
+            // 2) 优先点「系统设置」进入设置页（我的页账号卡片“密码：******”可能被误判成改密入口，
+            //    且真实站点“密码修改”位于系统设置二级页）；只有没有系统设置入口时才直接点改密入口
+            if (settingsNode != null && !PopupRecognizer.isChangePasswordPage(snap, rules)) {
+                trace.log(
+                    LogLevel.INFO, "CLAIM_OPEN_SETTINGS",
+                    "点击「系统设置」入口：${AuthRecognizer.safeTextOf(settingsNode)}",
+                    ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+                )
+                tap(st, settingsNode.id)
+                snap = waitSnapshot(st, ctx.config.stepTimeoutMs) { s ->
+                    FieldAssociator.findActionButton(s, cpWords, rules = rules.normalize) != null ||
+                        PopupRecognizer.isChangePasswordPage(s, rules)
+                } ?: gateway.snapshot()
+                cpNode = FieldAssociator.findActionButton(snap, cpWords, rules = rules.normalize)
+            }
+
+            // 3) 在系统设置页点「密码修改」
+            if (!PopupRecognizer.isChangePasswordPage(snap, rules)) {
+                if (cpNode == null) {
+                    throw StepFailure(
+                        TaskState.OPEN_SETTINGS, FailureType.CHANGE_PASSWORD_FAILED,
+                        "未找到「系统设置/密码修改」入口（page=${snap.title}, url=${snap.finalUrl}）",
+                    )
+                }
+                trace.log(
+                    LogLevel.INFO, "CLAIM_OPEN_CHANGE_PASSWORD",
+                    "点击「密码修改」入口：${AuthRecognizer.safeTextOf(cpNode)}",
+                    ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+                )
+                tap(st, cpNode.id)
+                snap = waitSnapshot(st, ctx.config.stepTimeoutMs) { s ->
+                    PopupRecognizer.isChangePasswordPage(s, rules)
+                } ?: gateway.snapshot()
+            }
+            if (!PopupRecognizer.isChangePasswordPage(snap, rules)) {
+                throw StepFailure(
+                    TaskState.OPEN_SETTINGS, FailureType.CHANGE_PASSWORD_FAILED,
+                    "未找到「密码修改」入口或改密表单（page=${snap.title}, url=${snap.finalUrl}）",
+                )
+            }
+        }
+    }
+
+    // ---------------- 弹窗流程：改密（仅两个密码框 + 确认修改 + 瞬时成功提示） ----------------
+
+    private suspend fun runPopupChangePassword(st: RunState) {
+        val ctx = st.ctx
+        val rules = st.rules
+        RetryPolicy.run(ctx.config.retryCount, { a, t, f -> onAttemptFailed(st, TaskState.CHANGE_PASSWORD, a, t, f) }) { _ ->
+            setState(st, TaskState.CHANGE_PASSWORD)
+            val groupPwd = ctx.group.groupPassword
+            if (groupPwd.isBlank()) {
+                throw StepFailure(TaskState.CHANGE_PASSWORD, FailureType.CHANGE_PASSWORD_FAILED, "分组密码为空，无法修改密码")
+            }
+            var snap = gateway.snapshot()
+            if (!PopupRecognizer.isChangePasswordPage(snap, rules)) {
+                throw StepFailure(
+                    TaskState.CHANGE_PASSWORD, FailureType.CHANGE_PASSWORD_FAILED,
+                    "当前不在修改账户密码页（page=${snap.title}, url=${snap.finalUrl}）",
+                )
+            }
+            val roles = rules.claim.changePasswordForm.passwordFieldRoles
+            if (roles.size != 2) {
+                throw StepFailure(
+                    TaskState.CHANGE_PASSWORD, FailureType.CHANGE_PASSWORD_FAILED,
+                    "规则 claim.changePasswordForm.passwordFieldRoles 必须固定为 [new, confirm]，当前=$roles",
+                )
+            }
+            val inputs = PopupRecognizer.passwordInputs(snap)
+            if (inputs.size < 2) {
+                throw StepFailure(
+                    TaskState.CHANGE_PASSWORD, FailureType.CHANGE_PASSWORD_FAILED,
+                    "改密页密码输入框数量不足（需要 2 个：新密码+确认新密码，实际 ${inputs.size} 个）",
+                )
+            }
+            val newInput = inputs[0]
+            val confirmInput = inputs[1]
+            if (inputs.size > 2) {
+                trace.log(
+                    LogLevel.WARN, "CLAIM_CHANGE_PASSWORD",
+                    "改密页检测到 ${inputs.size} 个密码输入框，按规则只填写前两个（new/confirm），账号框与其余框不动",
+                    ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+                )
+            }
+            if (!gateway.typeInto(newInput.id, groupPwd)) {
+                throw StepFailure(TaskState.CHANGE_PASSWORD, FailureType.CHANGE_PASSWORD_FAILED, "填写新密码失败")
+            }
+            if (!gateway.typeInto(confirmInput.id, groupPwd)) {
+                throw StepFailure(TaskState.CHANGE_PASSWORD, FailureType.CHANGE_PASSWORD_FAILED, "填写确认新密码失败")
+            }
+            trace.log(
+                LogLevel.INFO, "CLAIM_CHANGE_PASSWORD",
+                "已填写新密码与确认新密码（均为小组密码，长度 ${groupPwd.length}），只读账号框保持不动",
+                ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+            )
+            val btn = FieldAssociator.findActionButton(
+                snap,
+                rules.claim.changePasswordForm.submitButtons,
+                excludeIds = setOf(newInput.id, confirmInput.id),
+                rules = rules.normalize,
+            ) ?: throw StepFailure(TaskState.CHANGE_PASSWORD, FailureType.CHANGE_PASSWORD_FAILED, "未找到改密提交按钮（确认修改）")
+            trace.log(
+                LogLevel.INFO, "CLAIM_CHANGE_PASSWORD",
+                "点击提交按钮：${AuthRecognizer.safeTextOf(btn)}",
+                ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+            )
+            if (!tap(st, btn.id)) {
+                throw StepFailure(TaskState.CHANGE_PASSWORD, FailureType.CHANGE_PASSWORD_FAILED, "点击改密提交按钮失败")
+            }
+            // 成功提示可能是 200ms 瞬时浮层：提交后立即轮询快照（120ms），避免等到浮层消失
+            val deadline = time.now() + ctx.config.stepTimeoutMs.coerceAtLeast(500L)
+            var ok = PopupRecognizer.isChangePasswordSuccess(gateway.snapshot(), rules)
+            while (!ok && time.now() < deadline) {
+                pause(120)
+                val s = gateway.snapshot()
+                if (PopupRecognizer.isChangePasswordSuccess(s, rules)) {
+                    ok = true
+                    break
+                }
+            }
+            if (!ok) {
+                val wait = try {
+                    gateway.waitForText(rules.claim.changePasswordForm.successMarkers, 600)
+                } catch (_: Throwable) {
+                    null
+                }
+                ok = wait?.matched == true
+            }
+            if (!ok) {
+                throw StepFailure(TaskState.CHANGE_PASSWORD, FailureType.CHANGE_PASSWORD_FAILED, "提交改密后未出现「修改成功」提示")
+            }
+            st.passwordChanged = true
+            trace.log(
+                LogLevel.INFO, "CLAIM_CHANGE_PASSWORD", "已确认改密成功提示「修改成功」，密码已改为小组密码",
+                ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+            )
+        }
+    }
+
+    // ---------------- 弹窗流程：改密后立即退出（我的 → 滚到底 → 退出登录，不用更换帐号） ----------------
+
+    private suspend fun runPopupLogout(st: RunState) {
+        val ctx = st.ctx
+        RetryPolicy.run(ctx.config.retryCount, { a, t, f -> onAttemptFailed(st, TaskState.LOGOUT, a, t, f) }) { _ ->
+            setState(st, TaskState.LOGOUT)
+            trace.log(
+                LogLevel.INFO, "CLAIM_LOGOUT",
+                "改密成功，立即退出登录（我的 → 退出登录；不点击更换帐号）",
+                ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+            )
+            try {
+                st.auth.logoutForClaim(
+                    timeoutMs = ctx.config.stepTimeoutMs.coerceAtLeast(8000L),
+                    normalizeBeforeLogout = ctx.config.claimNormalizeBeforeLogout,
+                )
+            } catch (e: AuthException) {
+                throw StepFailure(TaskState.LOGOUT, FailureType.LOGOUT_FAILED, e.message ?: "退出登录失败")
+            }
+        }
+    }
+
+    // ---------------- 旧版表单流程步骤（claimFlowMode=formLogin） ----------------
 
     private suspend fun doLoad(st: RunState) {
         val ctx = st.ctx
@@ -173,7 +720,7 @@ class ClaimFlow(
             lastDist = dist
             if (dist.complete) return dist
             if (time.now() >= deadline) break
-            delay(250)
+            pause(250)
         }
         // OCR 兜底（DOM 取不到时，仅 auto/ocr 模式）
         if (ctx.config.ocrMode != OcrMode.DOM && ocr != null) {
@@ -201,11 +748,8 @@ class ClaimFlow(
         throw StepFailure(TaskState.AWAIT_DISTRIBUTION, FailureType.NO_DISTRIBUTION, "等待窗口内未识别到分发账号")
     }
 
-    // ---------------- 步骤 3：登录 ----------------
-
     private suspend fun runLogin(st: RunState) {
         val ctx = st.ctx
-        val rules = st.rules
         val dist = st.dist!!
         RetryPolicy.run(ctx.config.retryCount, { a, t, f -> onAttemptFailed(st, TaskState.LOGIN, a, t, f) }) { _ ->
             setState(st, TaskState.LOGIN)
@@ -221,8 +765,6 @@ class ClaimFlow(
             }
         }
     }
-
-    // ---------------- 步骤 4：系统设置 → 修改密码 ----------------
 
     private suspend fun runOpenSettings(st: RunState) {
         val ctx = st.ctx
@@ -260,8 +802,6 @@ class ClaimFlow(
 
     private fun findNewPasswordInput(snap: PageSnapshot, rules: Rules) =
         FieldAssociator.findInput(snap, rules.changePassword.newPasswordLabels, rules = rules.normalize)
-
-    // ---------------- 步骤 5：修改密码 ----------------
 
     private suspend fun runChangePassword(st: RunState) {
         val ctx = st.ctx
@@ -302,14 +842,12 @@ class ClaimFlow(
             if (!tap(st, btn.id)) throw StepFailure(TaskState.CHANGE_PASSWORD, FailureType.CHANGE_PASSWORD_FAILED, "点击改密提交按钮失败")
             val wait = gateway.waitForText(rules.changePassword.successMarkers, ctx.config.stepTimeoutMs)
             if (!wait.matched) throw StepFailure(TaskState.CHANGE_PASSWORD, FailureType.CHANGE_PASSWORD_FAILED, "提交改密后未出现成功提示")
+            st.passwordChanged = true
         }
     }
 
-    // ---------------- 步骤 6：退出登录 ----------------
-
     private suspend fun runLogout(st: RunState) {
         val ctx = st.ctx
-        val rules = st.rules
         RetryPolicy.run(ctx.config.retryCount, { a, t, f -> onAttemptFailed(st, TaskState.LOGOUT, a, t, f) }) { _ ->
             setState(st, TaskState.LOGOUT)
             try {
@@ -343,7 +881,7 @@ class ClaimFlow(
             png = readFileBytes(shotPath)
             val snap = gateway.snapshot()
             pageText = snap.pageText
-            detail = "step=$stepState,type=$failureType,error=${f.message},url=${snap.finalUrl},title=${snap.title},nodes=${snap.nodes.size}"
+            detail = "step=$stepState,type=$failureType,error=${f.message},url=${snap.finalUrl},title=${snap.title},nodes=${snap.nodes.size},passwordChanged=${st.passwordChanged}"
         } catch (_: Throwable) {
         }
         val logId = try {
@@ -354,12 +892,14 @@ class ClaimFlow(
 
         // 尽力退出/确认未登录态，判断是否需要清理槽位会话
         var needReset = false
-        if (st.loginAttempted) {
+        if (st.loginAttempted || st.passwordChanged) {
             var loggedOut = false
             try {
                 val snap = gateway.snapshot()
                 if (AuthRecognizer.isLoggedOut(snap, st.rules)) {
                     loggedOut = true
+                } else if (st.popupMode) {
+                    loggedOut = st.auth.logoutForClaim(timeoutMs = 3000, normalizeBeforeLogout = true)
                 } else {
                     loggedOut = st.auth.logoutOrSwitch(timeoutMs = 2500, maxNavDepth = 1)
                 }
@@ -370,14 +910,14 @@ class ClaimFlow(
 
         val dist = st.dist
         val failedAccount = dist?.account
-        // 已拿到账号且失败在登录/改密/退出阶段 → 写 failed 账号供人工补救
-        if (failedAccount != null && !st.accountRowSaved &&
-            failureType in setOf(FailureType.LOGIN_FAILED, FailureType.CHANGE_PASSWORD_FAILED, FailureType.LOGOUT_FAILED)
-        ) {
+        // 已拿到账号且失败在提取/关闭/自动登录/登录/改密/退出阶段 → 写 failed 账号供人工补救；
+        // 改密成功但后续（退出）失败时，password 保存已改成的小组密码（F-6）
+        if (failedAccount != null && !st.accountRowSaved && failureType != FailureType.NO_DISTRIBUTION) {
             try {
                 accountRepo.saveFailed(
                     groupId = ctx.group.id,
                     username = failedAccount,
+                    password = if (st.passwordChanged) ctx.group.groupPassword else null,
                     initPassword = if (ctx.config.keepInitPassword) dist.initPassword else null,
                     failureStep = stepState.name,
                     lastError = "$failureType: ${(f.message ?: "").take(200)}",
@@ -394,7 +934,7 @@ class ClaimFlow(
         try {
             trace.log(
                 LogLevel.ERROR, stepState.name,
-                "领取失败：$failureType ${f.message ?: ""}（账号=${trace.maskAccount(dist?.account)}）",
+                "领取失败：$failureType ${f.message ?: ""}（账号=${trace.maskAccount(dist?.account)}，改密成功=${st.passwordChanged}）",
                 groupId = ctx.group.id, taskId = ctx.task.id, attemptId = ctx.attemptId, slot = ctx.slot,
             )
         } catch (_: Throwable) {
@@ -419,7 +959,7 @@ class ClaimFlow(
         try {
             trace.log(
                 LogLevel.WARN, step.name,
-                "步骤 ${step.name} 第 $attempt/$total 次尝试失败：${failure.type} ${failure.message ?: ""}（账号=${trace.maskAccount(st.dist?.account)}）",
+                "步骤 $step.name 第 $attempt/$total 次尝试失败：${failure.type} ${failure.message ?: ""}（账号=${trace.maskAccount(st.dist?.account)}）",
                 groupId = ctx.group.id, taskId = ctx.task.id, attemptId = ctx.attemptId, slot = ctx.slot,
             )
         } catch (_: Throwable) {
@@ -480,7 +1020,7 @@ class ClaimFlow(
             }
             if (snap != null && predicate(snap)) return snap
             if (time.now() >= deadline) return null
-            delay(250)
+            pause(250)
         }
     }
 

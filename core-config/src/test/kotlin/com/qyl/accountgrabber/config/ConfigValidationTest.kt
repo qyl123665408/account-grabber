@@ -59,6 +59,24 @@ class ConfigValidationTest {
         assertTrue(AppConfigValidator.validate(AppConfig(updateCdnBaseUrl = "https://cdn.example.com/ag")).isEmpty())
     }
 
+    @Test fun claimFlowConfigValidated() {
+        assertTrue(AppConfigValidator.validate(AppConfig(claimFlowMode = "unknown")).any { it.contains("claimFlowMode") })
+        assertTrue(AppConfigValidator.validate(AppConfig(claimPopupTimeoutMs = 200)).any { it.contains("claimPopupTimeoutMs") })
+        assertTrue(AppConfigValidator.validate(AppConfig(claimPopupCloseTimeoutMs = 100)).any { it.contains("claimPopupCloseTimeoutMs") })
+        assertTrue(AppConfigValidator.validate(AppConfig(claimFlowMode = "formLogin", claimPopupTimeoutMs = 1000, claimPopupCloseTimeoutMs = 500)).isEmpty())
+    }
+
+    @Test fun oldRulesJsonWithoutClaimStillValid() {
+        val json = RulesCodec.defaultJson()
+        val node = kotlinx.serialization.json.Json.parseToJsonElement(json) as kotlinx.serialization.json.JsonObject
+        val stripped = kotlinx.serialization.json.JsonObject(node - "claim").toString()
+        assertTrue(RuleValidator.validate(stripped).errors.toString(), RuleValidator.validate(stripped).ok)
+        val rules = RulesCodec.decode(stripped)
+        assertEquals("您已成功注册", rules.claim.popup.markers.first())
+        assertEquals(listOf("new", "confirm"), rules.claim.changePasswordForm.passwordFieldRoles)
+        assertTrue(RulesCodec.encode(Rules()).contains("\"claim\""))
+    }
+
     @Test fun defaultRulesJsonValidAndDecodable() {
         val json = RulesCodec.defaultJson()
         assertTrue(RuleValidator.validate(json).errors.toString(), RuleValidator.validate(json).ok)

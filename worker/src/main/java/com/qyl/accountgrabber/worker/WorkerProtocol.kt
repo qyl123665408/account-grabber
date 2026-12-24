@@ -34,6 +34,7 @@ object WorkerProtocol {
     const val T_SCROLL_BOTTOM = "scrollBottom"
     const val T_GO_BACK = "goBack"
     const val T_SET_DIALOG_POLICY = "setDialogPolicy"
+    const val T_TAP_AT = "tapAt"
     const val T_SHUTDOWN = "shutdown"
 }
 
@@ -69,3 +70,6 @@ data class BackendPayload(val backend: String = "auto")
 
 @Serializable
 data class DialogPolicyPayload(val mode: String = "off")
+
+@Serializable
+data class TapAtPayload(val x: Float, val y: Float, val viewportWidth: Float)

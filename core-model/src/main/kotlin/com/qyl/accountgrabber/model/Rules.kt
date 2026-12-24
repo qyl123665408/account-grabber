@@ -12,6 +12,66 @@ data class Rules(
     val settings: SettingsRules = SettingsRules(),
     val changePassword: ChangePasswordRules = ChangePasswordRules(),
     val logout: LogoutRules = LogoutRules(),
+    /** 计划书 1.02：注册成功自动登录弹窗领取流程（与旧表单登录流程并存，由 config.claimFlowMode 切换） */
+    val claim: ClaimRules = ClaimRules(),
+)
+
+/** 计划书 1.02 领取流程规则块 */
+@Serializable
+data class ClaimRules(
+    val popup: ClaimPopupRules = ClaimPopupRules(),
+    val changePasswordForm: ClaimChangePasswordRules = ClaimChangePasswordRules(),
+    val autoLogin: ClaimAutoLoginRules = ClaimAutoLoginRules(),
+    val navigation: ClaimNavigationRules = ClaimNavigationRules(),
+)
+
+@Serializable
+data class ClaimPopupRules(
+    val markers: List<String> = listOf("您已成功注册", "账号", "密码", "请截图保存"),
+    val accountRegex: List<String> = listOf(
+        "(?:账号|帐号|用户名|登录名)\\s*[:：]?\\s*([A-Za-z0-9][A-Za-z0-9._@-]{1,63})"
+    ),
+    val passwordRegex: List<String> = listOf(
+        "(?:初始)?密码\\s*[:：]?\\s*([!-~]{4,64})"
+    ),
+    val close: ClaimPopupCloseRules = ClaimPopupCloseRules(),
+)
+
+@Serializable
+data class ClaimPopupCloseRules(
+    val iconMode: Boolean = true,
+    val ariaLabels: List<String> = listOf("关闭", "close", "Close", "×", "✕", "✖"),
+    val ocrTokens: List<String> = listOf("×", "✕", "✖", "x", "X"),
+    val ocrFallback: Boolean = true,
+)
+
+@Serializable
+data class ClaimChangePasswordRules(
+    val entry: List<String> = listOf("密码修改", "修改密码", "修改账户密码", "修改帐户密码", "更改密码", "重置密码"),
+    val pageMarkers: List<String> = listOf("修改账户密码", "修改帐户密码", "首次修改将使用本机保存的原密码"),
+    val submitButtons: List<String> = listOf("确认修改", "确定", "保存", "修改", "提交"),
+    val successMarkers: List<String> = listOf("修改成功", "密码修改成功", "操作成功"),
+    /** 仅两个密码框，按页面顺序：第一个=新密码，第二个=确认新密码 */
+    val passwordFieldRoles: List<String> = listOf("new", "confirm"),
+    val keepAccountField: Boolean = true,
+)
+
+@Serializable
+data class ClaimAutoLoginRules(
+    val loggedInMarkers: List<String> = listOf("退出登录", "系统设置", "任务中心"),
+    val loggedOutMarkers: List<String> = listOf("请登录", "密码登录", "账号登录"),
+)
+
+@Serializable
+data class ClaimNavigationRules(
+    val homeTab: List<String> = listOf("首页"),
+    val mineTab: List<String> = listOf("我的", "我"),
+    val settingsEntry: List<String> = listOf("系统设置", "设置"),
+    val changePasswordEntry: List<String> = listOf("密码修改", "修改密码", "更改密码", "重置密码"),
+    val logoutEntry: List<String> = listOf(
+        "退出登录", "退出登陆", "退出帐号", "退出账号", "退出当前账号", "退出当前帐号",
+    ),
+    val confirm: List<String> = listOf("确定", "确认", "退出"),
 )
 
 @Serializable
@@ -51,7 +111,7 @@ data class ChangePasswordRules(
     val oldPasswordLabels: List<String> = listOf("原密码", "当前密码", "旧密码"),
     val newPasswordLabels: List<String> = listOf("新密码", "新登录密码"),
     val confirmPasswordLabels: List<String> = listOf("确认密码", "确认新密码", "重复密码"),
-    val submitButtons: List<String> = listOf("确定", "保存", "修改", "提交"),
+    val submitButtons: List<String> = listOf("确认修改", "确定", "保存", "修改", "提交"),
     val successMarkers: List<String> = listOf("修改成功", "密码修改成功", "操作成功"),
 )
 

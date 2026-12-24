@@ -247,9 +247,16 @@ class WebPage(
             if (SystemClock.elapsedRealtime() >= deadline) {
                 return@withContext WaitResult(matched = false, text = text.take(300))
             }
-            delay(250)
+            delay(120)
         }
         @Suppress("UNREACHABLE_CODE") WaitResult(matched = false)
+    }
+
+    /** 按 CSS 坐标点击（OCR 兜底点弹窗图标小叉用） */
+    suspend fun tapAt(x: Float, y: Float, viewportWidth: Float): Boolean {
+        val ok = withContext(Dispatchers.Main.immediate) { TouchDispatcher.tap(webView, x, y, viewportWidth) }
+        if (ok) delay(100)
+        return ok
     }
 
     suspend fun tapNode(nodeId: Int, fallbackClick: Boolean): TapResult {

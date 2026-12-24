@@ -36,9 +36,16 @@ object RulesCodec {
         val oldLogout = rules.logout
         val safeButtons = oldLogout.buttons.filterNot { it.trim() in BARE_LOGOUT_WORDS }
         val logoutButtons = safeButtons + COMPAT_LOGOUT_BUTTONS.filterNot { it in safeButtons }
-        if (changeKeywords == oldSettings.changePasswordKeywords && logoutButtons == oldLogout.buttons) return rules
+        val oldCp = rules.changePassword
+        // 实测站点改密提交按钮为“确认修改”，旧规则仅含 确定/保存/修改/提交 时会点空
+        val submitButtons = if ("确认修改" in oldCp.submitButtons) oldCp.submitButtons
+            else listOf("确认修改") + oldCp.submitButtons
+        if (changeKeywords == oldSettings.changePasswordKeywords && logoutButtons == oldLogout.buttons &&
+            submitButtons == oldCp.submitButtons
+        ) return rules
         return rules.copy(
             settings = oldSettings.copy(changePasswordKeywords = changeKeywords),
+            changePassword = oldCp.copy(submitButtons = submitButtons),
             logout = oldLogout.copy(buttons = logoutButtons),
         )
     }

@@ -74,6 +74,8 @@ class MockSite(private val state: MockState) {
             uri == "/mock/control" -> handleControl(session)
             uri == "/mock/update.json" -> handleUpdateJson(session)
             uri == "/mock/update.apk" -> handleUpdateApk()
+            state.variant == "popup" && uri.startsWith("/mock/popup") -> handlePopupRoute(session, uri, method)
+            state.variant == "popup" && (uri == "/mock" || uri == "/") -> handlePopupHome(session)
             uri == "/mock/uni/login" && method == Method.POST -> handleUniLogin(session)
             uri == "/mock/uni/login" -> handleUniLoginPage(session, error = null)
             uri == "/mock/uni/change" && method == Method.POST -> handleUniChange(session)
@@ -443,6 +445,241 @@ class MockSite(private val state: MockState) {
         return redirect("/mock/uni/me", s.id, isNew)
     }
 
+    // ---------------- popup 变体（计划书 1.02：打开即自动登录并弹注册成功弹窗） ----------------
+    // 特征：登录页不操作；页面加载后自动登录并弹出“您已成功注册”弹窗（账号/密码/请截图保存/我已截图），
+    // 弹窗右上角是纯图标小叉（无文字，aria 可选）；关闭后已在“我的”页；
+    // 我的→系统设置→密码修改；“修改账户密码”页只有只读账号框+两个无标签密码框+确认修改；
+    // 提交成功显示瞬时“修改成功”浮层；退出只走我的页底部“退出登录”（JS confirm）。
+
+    private val popupCss = ".uni-popup{position:fixed;left:0;right:0;top:0;bottom:0;margin:auto;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:999}" +
+        ".popup-box{position:relative;width:78%;max-width:560px;background:#fff;border-radius:14px;padding:34px 22px 22px;text-align:center;box-shadow:0 8px 30px rgba(0,0,0,.25)}" +
+        ".popup-close{position:absolute;right:6px;top:6px;width:40px;height:40px;display:flex;align-items:center;justify-content:center;cursor:pointer}" +
+        ".popup-close svg{display:block;width:18px;height:18px}" +
+        ".reg-title{font-size:20px;font-weight:bold;color:#222;margin-bottom:18px}" +
+        ".reg-line{font-size:17px;color:#333;margin:10px 0}.reg-line b{color:#e8382f}" +
+        ".reg-tip{font-size:13px;color:#e8382f;margin:16px 0 18px}" +
+        ".reg-btn{display:block;width:100%;padding:12px;border-radius:22px;border:none;background:#e8382f;color:#fff;font-size:16px}" +
+        ".toast{position:fixed;left:50%;top:38%;transform:translate(-50%,-50%);background:rgba(0,0,0,.78);color:#fff;padding:12px 22px;border-radius:8px;font-size:15px;z-index:2000}" +
+        ".acct-input{background:#f2f2f2;color:#888}" +
+        ".pwd-input{margin-top:12px}"
+
+    private fun popupPage(title: String, body: String): String =
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" +
+            "<title>$title</title><style>$css$uniCss$popupCss</style></head><body>$body</body></html>"
+
+    private fun handlePopupRoute(session: IHTTPSession, uri: String, method: Method): Response = when {
+        uri == "/mock/popup/login" && method == Method.POST -> handlePopupLogin(session)
+        uri == "/mock/popup/login" -> handlePopupLoginPage(session)
+        uri == "/mock/popup/change" && method == Method.POST -> handlePopupChange(session)
+        uri == "/mock/popup/change" -> handlePopupChangePage(session)
+        uri == "/mock/popup/settings" -> handlePopupSettings(session)
+        uri == "/mock/popup/me" -> handlePopupMe(session)
+        uri == "/mock/popup/logout" && method == Method.POST -> handlePopupLogout(session)
+        uri == "/mock/popup/loggedout" -> handlePopupLoggedOut(session)
+        else -> handlePopupHome(session)
+    }
+
+    private fun popupLoginForm(s: MockState.Session, error: String?): String {
+        val errBlock = if (error != null) """<div class="error">$error</div>""" else ""
+        return """
+            <div class="header"><span class="back" onclick="history.back()">&lt;</span><span class="title">登录</span><span style="width:28px"></span></div>
+            <div class="logo"></div>
+            $errBlock
+            <div class="form-wrap">
+              <form id="popupLoginForm" method="post" action="/mock/popup/login">
+                <input id="popupLoginUser" name="username" type="text" placeholder="请输入帐号 / 手机号" autocomplete="off">
+                <input id="popupLoginPwd" name="password" type="password" placeholder="请输入密码">
+              </form>
+              <a class="link" href="/mock/popup/login">切换为手机登录</a>
+              <button type="submit" class="uni-button" onclick="document.getElementById('popupLoginForm').submit()">登录</button>
+              <a class="plain-link" href="/mock/popup/login">没有帐号？注册帐号</a>
+            </div>
+            <div class="note">sessionId: ${s.id}</div>
+        """.trimIndent()
+    }
+
+    private fun popupMyBody(s: MockState.Session, loggedIn: Boolean): String {
+        val profile = if (loggedIn) {
+            """<div class="profile"><div class="big">${s.account}</div><div class="sub">密码：******</div></div>"""
+        } else {
+            """<div class="profile"><div class="big">请登录</div><div class="sub">密码：请登录</div></div>"""
+        }
+        val cells = """
+            <div class="list">
+              <div class="cell"><span>任务中心</span><span class="arrow">›</span></div>
+              <div class="cell"><span>绑定手机</span><span class="arrow">›</span></div>
+              <div class="cell"><span>在线客服（7x24小时为您服务）</span><span class="arrow">›</span></div>
+              <div class="cell"><span>常见问题</span><span class="arrow">›</span></div>
+              <a class="cell" href="/mock/popup/settings"><span>系统设置</span><span class="arrow">›</span></a>
+              <div class="cell"><span>加入代理</span><span class="arrow">›</span></div>
+            </div>
+        """.trimIndent()
+        val logoutBlock = if (loggedIn && state.logoutEntry) {
+            """
+            <div class="spacer"></div>
+            <div class="logout-outline">
+              <form method="post" action="/mock/popup/logout" onsubmit="return confirm('确定退出当前账号吗？')">
+                <button type="submit" class="logout-btn">退出登录</button>
+              </form>
+            </div>
+            """.trimIndent()
+        } else ""
+        val tabbar = """<nav class="tabbar"><a href="/mock/popup">首页</a><a class="active" href="/mock/popup/me">我的</a></nav>"""
+        return "$profile$cells$logoutBlock$tabbar<div class=\"note\">sessionId: ${s.id}</div>"
+    }
+
+    private fun popupCloseHtml(): String {
+        if (state.popupClose == "none") return ""
+        val aria = if (state.popupClose == "aria") " aria-label=\"关闭\"" else ""
+        return """<span class="popup-close" role="button"$aria onclick="document.getElementById('regPopup').style.display='none'">""" +
+            """<svg width="18" height="18" viewBox="0 0 24 24"><path d="M6 6L18 18M18 6L6 18" stroke="#999" stroke-width="2.4" stroke-linecap="round"/></svg></span>"""
+    }
+
+    private fun popupOverlayHtml(s: MockState.Session): String {
+        val hidden = if (state.popupMode == "delay") " style=\"display:none\"" else ""
+        val script = if (state.popupMode == "delay") {
+            "<script>setTimeout(function(){var p=document.getElementById('regPopup');if(p)p.style.display='flex';},${state.popupDelayMs});</script>"
+        } else ""
+        return """
+            <div id="regPopup" class="uni-popup" role="dialog" aria-modal="true"$hidden>
+              <div class="popup-box">
+                ${popupCloseHtml()}
+                <div class="reg-title">您已成功注册！</div>
+                <div class="reg-line">账号：<b>${s.account}</b></div>
+                <div class="reg-line">密码：<b>${s.initialPassword}</b></div>
+                <div class="reg-tip">请截图保存，防止账号丢失！</div>
+                <button type="button" class="reg-btn" onclick="document.getElementById('regPopup').style.display='none'">我已截图</button>
+              </div>
+            </div>
+            $script
+        """.trimIndent()
+    }
+
+    private fun handlePopupHome(session: IHTTPSession): Response {
+        val (s, isNew) = ensureSession(session)
+        if (state.popupMode == "none") {
+            if (s.loggedIn) return html(Response.Status.OK, popupPage("我的", popupMyBody(s, true)), s.id, isNew)
+            return html(Response.Status.OK, popupPage("登录", popupLoginForm(s, null)), s.id, isNew)
+        }
+        // 已有登录态（残留登录 / 改密后回退到根页面）→ 我的页，不再弹新账号弹窗
+        if (s.loggedIn) return html(Response.Status.OK, popupPage("我的", popupMyBody(s, true)), s.id, isNew)
+        if (!s.issued) {
+            val issued = state.tryIssue(s)
+            if (!issued) return html(Response.Status.OK, popupPage("登录", popupLoginForm(s, "暂无可领取账号，请稍后再试")), s.id, isNew)
+            if (state.autoLogin) {
+                s.loggedIn = true
+                s.password = s.initialPassword
+            }
+            val base = if (state.autoLogin) popupMyBody(s, true) else popupLoginForm(s, null)
+            val body = "$base${popupOverlayHtml(s)}"
+            val title = if (state.autoLogin) "我的" else "登录"
+            return html(Response.Status.OK, popupPage(title, body), s.id, isNew)
+        }
+        // 已分发但未自动登录（autoLogin=false 且弹窗已关）→ 登录页
+        return html(Response.Status.OK, popupPage("登录", popupLoginForm(s, null)), s.id, isNew)
+    }
+
+    private fun handlePopupLoginPage(session: IHTTPSession): Response {
+        val (s, isNew) = ensureSession(session)
+        if (s.loggedIn) return redirect("/mock/popup/me", s.id, isNew)
+        return html(Response.Status.OK, popupPage("登录", popupLoginForm(s, null)), s.id, isNew)
+    }
+
+    private fun handlePopupLogin(session: IHTTPSession): Response {
+        val (s, isNew) = ensureSession(session)
+        val u = param(session, "username")?.trim().orEmpty()
+        val p = param(session, "password").orEmpty()
+        if (u.isNotEmpty() && u == s.account && p.isNotEmpty() && p == s.password) {
+            s.loggedIn = true
+            return redirect("/mock/popup/me", s.id, isNew)
+        }
+        return html(Response.Status.OK, popupPage("登录", popupLoginForm(s, "账号或密码错误")), s.id, isNew)
+    }
+
+    private fun handlePopupMe(session: IHTTPSession): Response {
+        val (s, isNew) = ensureSession(session)
+        if (!s.loggedIn) return redirect("/mock/popup/loggedout", s.id, isNew)
+        return html(Response.Status.OK, popupPage("我的", popupMyBody(s, true)), s.id, isNew)
+    }
+
+    private fun popupSettingsBody(s: MockState.Session, extra: String = ""): String {
+        val cpCell = if (state.changePasswordEntry == "hidden") "" else
+            """<a class="cell" href="/mock/popup/change"><span>${state.changePasswordEntry}</span><span class="arrow">›</span></a>"""
+        return """
+            <div class="header"><span class="back" onclick="history.back()">&lt;</span><span class="title">系统设置</span><span style="width:28px"></span></div>
+            $extra
+            <div class="list">
+              $cpCell
+              <div class="cell"><span>绑定手机</span><span class="arrow">›</span></div>
+              <a class="cell" href="/mock/popup/login"><span>更换帐号</span><span class="arrow">›</span></a>
+              <div class="cell"><span>找回帐号</span><span class="arrow">›</span></div>
+            </div>
+            <div class="note">sessionId: ${s.id}</div>
+        """.trimIndent()
+    }
+
+    private fun handlePopupSettings(session: IHTTPSession): Response {
+        val (s, isNew) = ensureSession(session)
+        if (!s.loggedIn) return redirect("/mock/popup/loggedout", s.id, isNew)
+        return html(Response.Status.OK, popupPage("系统设置", popupSettingsBody(s)), s.id, isNew)
+    }
+
+    private fun popupChangePage(s: MockState.Session, error: String?, toast: Boolean = false): String {
+        val errBlock = if (error != null) """<div class="error">$error</div>""" else ""
+        val toastBlock = if (toast) {
+            """<div id="toast" class="toast">修改成功</div><script>setTimeout(function(){var t=document.getElementById('toast');if(t)t.style.display='none';},${state.successToastMs});</script>"""
+        } else ""
+        val body = """
+            <div class="header"><span class="back" onclick="history.back()">&lt;</span><span class="title">修改账户密码</span><span style="width:28px"></span></div>
+            $errBlock
+            <div class="form-wrap">
+              <form method="post" action="/mock/popup/change">
+                <input class="acct-input" name="account" type="text" value="${s.account}" readonly placeholder="账号">
+                <input class="pwd-input" id="newPwd" name="newpwd" type="password">
+                <input class="pwd-input" id="confirmPwd" name="confirmpwd" type="password">
+                <div class="small-note" style="text-align:left">首次修改将使用本机保存的原密码</div>
+                <button type="submit" class="uni-button">确认修改</button>
+              </form>
+            </div>
+            <div class="note">sessionId: ${s.id}</div>
+            $toastBlock
+        """.trimIndent()
+        return popupPage("修改账户密码", body)
+    }
+
+    private fun handlePopupChangePage(session: IHTTPSession): Response {
+        val (s, isNew) = ensureSession(session)
+        if (!s.loggedIn) return redirect("/mock/popup/loggedout", s.id, isNew)
+        return html(Response.Status.OK, popupChangePage(s, null), s.id, isNew)
+    }
+
+    private fun handlePopupChange(session: IHTTPSession): Response {
+        val (s, isNew) = ensureSession(session)
+        if (!s.loggedIn) return redirect("/mock/popup/loggedout", s.id, isNew)
+        val new = param(session, "newpwd").orEmpty()
+        val confirm = param(session, "confirmpwd").orEmpty()
+        val error = when {
+            new.isEmpty() -> "新密码不能为空"
+            new != confirm -> "两次输入的新密码不一致"
+            else -> null
+        }
+        if (error != null) return html(Response.Status.OK, popupChangePage(s, error), s.id, isNew)
+        s.password = new
+        return html(Response.Status.OK, popupChangePage(s, null, toast = true), s.id, isNew)
+    }
+
+    private fun handlePopupLogout(session: IHTTPSession): Response {
+        val (s, isNew) = ensureSession(session)
+        // 已退出会话的重复退出请求不再轮换账号，避免迟到的重复 POST 影响后续状态
+        if (s.loggedIn) state.rotateOnLogout(s)
+        return redirect("/mock/popup/loggedout", s.id, isNew)
+    }
+
+    private fun handlePopupLoggedOut(session: IHTTPSession): Response {
+        val (s, isNew) = ensureSession(session)
+        return html(Response.Status.OK, popupPage("我的", popupMyBody(s, false)), s.id, isNew)
+    }
+
     // ---------------- 控制接口 ----------------
 
     private fun handleControl(session: IHTTPSession): Response {
@@ -453,6 +690,7 @@ class MockSite(private val state: MockState) {
             state.updateForce = false
             state.updateNotes = "Mock 测试更新包"
             state.updateApkPath = null
+            state.resetPopupDefaults()
         }
         param(session, "deny")?.toIntOrNull()?.let { state.denyRemaining = it.coerceAtLeast(0) }
         if (param(session, "clear") == "1") state.clearSessions()
@@ -461,7 +699,21 @@ class MockSite(private val state: MockState) {
         param(session, "updateForce")?.let { state.updateForce = it == "1" || it == "true" }
         param(session, "updateNotes")?.let { state.updateNotes = it }
         param(session, "updateApk")?.let { state.updateApkPath = it.ifBlank { null } }
-        param(session, "variant")?.let { state.variant = if (it == "uni") "uni" else "standard" }
+        param(session, "variant")?.let { v ->
+            state.variant = when (v) {
+                "uni" -> "uni"
+                "popup" -> "popup"
+                else -> "standard"
+            }
+        }
+        // 1.02 popup 变体控制项
+        param(session, "popup")?.let { v -> if (v in setOf("show", "delay", "none")) state.popupMode = v }
+        param(session, "popupClose")?.let { v -> if (v in setOf("icon", "aria", "none")) state.popupClose = v }
+        param(session, "popupDelayMs")?.toIntOrNull()?.let { state.popupDelayMs = it.coerceIn(0, 10000) }
+        param(session, "successToastMs")?.toLongOrNull()?.let { state.successToastMs = it.coerceIn(50, 10000) }
+        param(session, "autoLogin")?.let { state.autoLogin = it == "1" || it == "true" || it == "on" }
+        param(session, "logoutEntry")?.let { v -> state.logoutEntry = v == "1" || v == "true" || v == "show" }
+        param(session, "changePasswordEntry")?.let { v -> state.changePasswordEntry = if (v.isBlank()) "hidden" else v }
         return json(Response.Status.OK, state.summaryJson())
     }
 

@@ -33,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.qyl.accountgrabber.BuildConfig
 import com.qyl.accountgrabber.model.AppConfig
+import com.qyl.accountgrabber.model.ClaimFlowModes
 import com.qyl.accountgrabber.model.IsolationBackend
 import com.qyl.accountgrabber.model.OcrMode
 import com.qyl.accountgrabber.update.UpdateCheckResult
@@ -178,6 +179,38 @@ fun SettingsScreen(vm: AppViewModel) {
             }
         }
 
+        // ---------------- 领取流程（V1.02） ----------------
+        SectionCard("领取流程（V1.02 自动登录弹窗）") {
+            Text(
+                "自动登录弹窗（默认）：打开站点不操作登录页 → 等「您已成功注册」弹窗提取账密 → 点右上角图标小叉关闭（OCR 兜底）" +
+                    " → 核对已登录 → 我的 → 系统设置 → 密码修改 → 只填两个密码框（小组密码）→ 确认修改 → 捕获「修改成功」→ 我的滚到底 → 退出登录。",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ClaimFlowModes.all.forEach { mode ->
+                    FilterChip(
+                        selected = draft.claimFlowMode == mode,
+                        onClick = { draft = draft.copy(claimFlowMode = mode) },
+                        label = {
+                            Text(
+                                when (mode) {
+                                    ClaimFlowModes.AUTO_LOGIN_POPUP -> "自动登录弹窗（默认）"
+                                    ClaimFlowModes.FORM_LOGIN -> "旧版登录表单（兼容）"
+                                    else -> mode
+                                }
+                            )
+                        },
+                    )
+                }
+            }
+            LongField("弹窗等待超时（ms）", draft.claimPopupTimeoutMs) { draft = draft.copy(claimPopupTimeoutMs = it) }
+            LongField("点击小叉后等待弹窗消失（ms）", draft.claimPopupCloseTimeoutMs) { draft = draft.copy(claimPopupCloseTimeoutMs = it) }
+            SwitchRow("关闭图标 OCR 坐标兜底", draft.claimPopupCloseOcrFallback) { draft = draft.copy(claimPopupCloseOcrFallback = it) }
+            SwitchRow("关弹窗后未识别到登录态时回退旧版登录表单", draft.claimAllowLoginFormFallback) { draft = draft.copy(claimAllowLoginFormFallback = it) }
+            SwitchRow("退出前把子页历史回退归一化到「我的」页", draft.claimNormalizeBeforeLogout) { draft = draft.copy(claimNormalizeBeforeLogout = it) }
+            SwitchRow("持久化弹窗账密草稿（默认关闭，不落盘）", draft.claimPersistPopupDraft) { draft = draft.copy(claimPersistPopupDraft = it) }
+        }
+
         // ---------------- 规则 ----------------
         SectionCard("规则配置（rules.json · 保存即热加载）") {
             OutlinedTextField(
@@ -204,6 +237,14 @@ fun SettingsScreen(vm: AppViewModel) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedButton(onClick = { vm.mockControl("deny=1") }) { Text("拒绝1次分发") }
                 OutlinedButton(onClick = { vm.mockControl("clear=1") }) { Text("清空会话") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = { vm.mockControl("reset=1&variant=popup&popup=show&popupClose=icon") }) { Text("弹窗变体·图标小叉") }
+                OutlinedButton(onClick = { vm.mockControl("reset=1&variant=popup&popup=delay&popupClose=aria&popupDelayMs=650&successToastMs=200") }) { Text("弹窗变体·延迟/瞬时提示") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = { vm.mockControl("reset=1&variant=popup&popup=show&popupClose=none&successToastMs=1000") }) { Text("弹窗变体·无 DOM 小叉（OCR）") }
+                OutlinedButton(onClick = { vm.mockControl("reset=1&variant=uni") }) { Text("切回旧版 uni 变体") }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedButton(onClick = { vm.mockControl("updateVersionCode=2&updateVersionName=2.0.0&updateForce=0") }) { Text("模拟有新版本 2.0.0") }

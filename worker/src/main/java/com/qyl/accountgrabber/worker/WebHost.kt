@@ -60,6 +60,11 @@ class WebHost(private val registry: WebSessionRegistry) {
                 val res = registry.page(req.slot).setDialogAutoConfirm(p.mode)
                 ok(req, data = json.encodeToString(res))
             }
+            WorkerProtocol.T_TAP_AT -> {
+                val p = json.decodeFromString(TapAtPayload.serializer(), req.payload)
+                val res = registry.page(req.slot).tapAt(p.x, p.y, p.viewportWidth)
+                ok(req, data = json.encodeToString(res))
+            }
             WorkerProtocol.T_SHUTDOWN -> {
                 registry.clearAllPages()
                 ok(req)

@@ -22,7 +22,7 @@ class ClaimStateMachine(initial: TaskState = TaskState.IDLE) {
             TaskState.IDLE to setOf(TaskState.WAITING, TaskState.PREPARE, TaskState.STOPPED),
             TaskState.WAITING to setOf(TaskState.PREPARE, TaskState.IDLE, TaskState.STOPPED),
             TaskState.PREPARE to setOf(TaskState.AWAIT_DISTRIBUTION, TaskState.FAILED, TaskState.STOPPED, TaskState.WAITING),
-            TaskState.AWAIT_DISTRIBUTION to setOf(TaskState.LOGIN, TaskState.FAILED, TaskState.STOPPED, TaskState.AWAIT_DISTRIBUTION, TaskState.PREPARE),
+            TaskState.AWAIT_DISTRIBUTION to setOf(TaskState.LOGIN, TaskState.OPEN_SETTINGS, TaskState.FAILED, TaskState.STOPPED, TaskState.AWAIT_DISTRIBUTION, TaskState.PREPARE),
             TaskState.LOGIN to setOf(TaskState.OPEN_SETTINGS, TaskState.FAILED, TaskState.STOPPED, TaskState.LOGIN),
             TaskState.OPEN_SETTINGS to setOf(TaskState.CHANGE_PASSWORD, TaskState.FAILED, TaskState.STOPPED, TaskState.OPEN_SETTINGS),
             TaskState.CHANGE_PASSWORD to setOf(TaskState.LOGOUT, TaskState.FAILED, TaskState.STOPPED, TaskState.CHANGE_PASSWORD),

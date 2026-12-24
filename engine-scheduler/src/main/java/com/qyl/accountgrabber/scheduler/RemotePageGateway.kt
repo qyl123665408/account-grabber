@@ -9,6 +9,7 @@ import com.qyl.accountgrabber.model.WaitResult
 import com.qyl.accountgrabber.model.WorkerCapabilities
 import com.qyl.accountgrabber.worker.DialogPolicyPayload
 import com.qyl.accountgrabber.worker.LoadPayload
+import com.qyl.accountgrabber.worker.TapAtPayload
 import com.qyl.accountgrabber.worker.TapNodePayload
 import com.qyl.accountgrabber.worker.TypeIntoPayload
 import com.qyl.accountgrabber.worker.WaitForTextPayload
@@ -107,6 +108,15 @@ class RemotePageGateway(
 
     override suspend fun setDialogAutoConfirm(mode: String): Boolean {
         val resp = callSoft(WorkerProtocol.T_SET_DIALOG_POLICY, json.encodeToString(DialogPolicyPayload(mode)), 6000) ?: return false
+        return resp.data == "true"
+    }
+
+    override suspend fun tapAt(x: Float, y: Float, viewportWidth: Float): Boolean {
+        val resp = callSoft(
+            WorkerProtocol.T_TAP_AT,
+            json.encodeToString(TapAtPayload(x, y, viewportWidth)),
+            8000,
+        ) ?: return false
         return resp.data == "true"
     }
 

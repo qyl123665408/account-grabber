@@ -8,6 +8,7 @@ import com.qyl.accountgrabber.model.Rules
 import com.qyl.accountgrabber.model.SystemTimeSource
 import com.qyl.accountgrabber.model.TimeSource
 import com.qyl.accountgrabber.recognition.AuthRecognizer
+import com.qyl.accountgrabber.recognition.PopupRecognizer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
@@ -270,6 +271,159 @@ class AuthFlow(
             }
         }
     }
+
+    // ---------------- 计划书 1.02：领取流程专用退出（我的 → 退出登录，不用“更换帐号”） ----------------
+
+    /**
+     * 改密成功后立即退出：只走「我的 → 滚动到底部 → 页面级退出登录」，不使用“更换帐号/切换账号”。
+     * 二级页（系统设置/修改账户密码）没有底部导航时，按 normalizeBeforeLogout 用历史回退归一化到「我的」页。
+     * JS confirm 自动确认仅退出语境开启，结束恢复 OFF。
+     */
+    suspend fun logoutForClaim(timeoutMs: Long, normalizeBeforeLogout: Boolean = true): Boolean {
+        if (timeoutMs <= 0) return false
+        val deadline = time.now() + timeoutMs.coerceAtLeast(2000)
+        val scrolledSigs = mutableSetOf<String>()
+        val meClickedSigs = mutableSetOf<String>()
+        var backCount = 0
+        var policySet = false
+        var lastLogoutClickAt = -1L
+        try {
+            policySet = gateway.setDialogAutoConfirm(DialogAutoConfirm.LOGOUT_SWITCH)
+            if (policySet) log("CLAIM_LOGOUT", "已开启 JS confirm 退出语境自动确认（仅退出）")
+            while (true) {
+                val snap = snapshotOrNull()
+                if (snap == null) {
+                    if (time.now() >= deadline) throw AuthException("页面快照获取失败，无法退出登录")
+                    pause(pollMs)
+                    continue
+                }
+                if (time.now() >= deadline) {
+                    throw AuthException(
+                        "未找到页面级「退出登录」入口（已尝试我的页滚动与子页回退，不点更换帐号）" +
+                            "page=${snap.title} url=${snap.finalUrl}"
+                    )
+                }
+                // 1) 已确认未登录
+                if (AuthRecognizer.isLoggedOut(snap, rules)) {
+                    log("CLAIM_LOGOUT", "已确认退出登录成功（进入未登录态）")
+                    return true
+                }
+                // 2) DOM 弹层确认按钮（仅当弹层出现）
+                if (snap.nodes.any { it.inDialog }) {
+                    val confirmNode = AuthRecognizer.dialogConfirmButton(snap, rules).node
+                    if (confirmNode != null) {
+                        log("CLAIM_LOGOUT", "点击弹层确认：${AuthRecognizer.safeTextOf(confirmNode)}")
+                        tap(confirmNode.id)
+                        if (waitFor(1500) { s -> AuthRecognizer.isLoggedOut(s, rules) } != null) return true
+                        continue
+                    }
+                    // 非确认框浮层（如历史回退后注册成功弹窗重新显示）会遮住退出按钮：先点小叉关闭
+                    val close = PopupRecognizer.closeCandidates(snap, rules).firstOrNull()
+                    if (close != null) {
+                        log("CLAIM_LOGOUT", "退出前关闭遮挡浮层：${close.strategy}(id=${close.node.id},score=${close.score})")
+                        tap(close.node.id)
+                        waitFor(1500) { s -> s.nodes.none { it.inDialog } }
+                        continue
+                    }
+                }
+                // 3) 页面级“退出登录”入口（白名单，不点“更换帐号”）
+                val pageLogout = AuthRecognizer.findPageLogout(snap, rules)
+                if (pageLogout != null) {
+                    // 同一个退出入口在导航提交前不连续点击：每次点击都会提交一次 POST，
+                    // 迟到的重复退出请求会把随后自动登录的新会话再次登出
+                    val now = time.now()
+                    if (lastLogoutClickAt >= 0 && now - lastLogoutClickAt < 1200) {
+                        pause(pollMs)
+                        continue
+                    }
+                    log("CLAIM_LOGOUT", "点击页面级退出入口：${AuthRecognizer.safeTextOf(pageLogout)}")
+                    lastLogoutClickAt = now
+                    tap(pageLogout.id)
+                    val after = waitFor(2500) { s ->
+                        AuthRecognizer.isLoggedOut(s, rules) || s.nodes.any { it.inDialog }
+                    }
+                    if (after != null && AuthRecognizer.isLoggedOut(after, rules)) return true
+                    if (after != null && after.nodes.any { it.inDialog }) continue
+                    // 未确认退出时给页面留出提交/跳转时间，再重新取快照判断
+                    pause(600)
+                    continue
+                }
+                val sig = signature(snap)
+                val meTab = AuthRecognizer.findMeTab(snap)
+                // 4) 归一化：系统设置/修改账户密码等子页没有底部导航 → 历史回退到「我的」页
+                if (normalizeBeforeLogout && meTab == null && backCount < 4) {
+                    val host = hostOf(snap.finalUrl)
+                    if (gateway.goBack()) {
+                        backCount++
+                        log("CLAIM_LOGOUT", "退出归一化：页面无底部导航，回退第 $backCount 次回到「我的」页")
+                        waitFor(1800) { s ->
+                            hostOf(s.finalUrl) != host || signature(s) != sig || AuthRecognizer.findMeTab(s) != null
+                        }
+                        continue
+                    }
+                    val backCtl = findBackControl(snap)
+                    if (backCtl != null) {
+                        backCount++
+                        log("CLAIM_LOGOUT", "退出归一化：点击页面返回控件（$backCount）")
+                        tap(backCtl.id)
+                        waitFor(1500) { s -> signature(s) != sig }
+                        continue
+                    }
+                }
+                // 5) 页面底部懒加载：每个页面签名滚到底一次
+                if (sig !in scrolledSigs) {
+                    scrolledSigs += sig
+                    if (gateway.scrollToBottom()) {
+                        log("CLAIM_LOGOUT", "已滚动到页面底部查找「退出登录」入口")
+                        waitFor(1000) { s -> AuthRecognizer.findPageLogout(s, rules) != null || s.nodes.any { it.inDialog } }
+                        continue
+                    }
+                }
+                // 6) 底部“我的”tab（首页等根页面先进入「我的」）
+                if (meTab != null && sig !in meClickedSigs) {
+                    meClickedSigs += sig
+                    log("CLAIM_LOGOUT", "点击底部「我的」进入个人页")
+                    val before = signature(snap)
+                    tap(meTab.id)
+                    waitFor(1500) { s -> signature(s) != before || AuthRecognizer.findPageLogout(s, rules) != null }
+                    continue
+                }
+                if (time.now() >= deadline) {
+                    throw AuthException(
+                        "未找到页面级「退出登录」入口（已尝试我的页滚动与子页回退，不点更换帐号）" +
+                            "page=${snap.title} url=${snap.finalUrl}"
+                    )
+                }
+                pause(pollMs)
+            }
+        } finally {
+            if (policySet) {
+                try {
+                    gateway.setDialogAutoConfirm(DialogAutoConfirm.OFF)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
+    private fun findBackControl(snap: PageSnapshot): PageNode? {
+        data class S(val n: PageNode, val score: Int)
+        val cands = snap.nodes.filter { n ->
+            n.visible && n.enabled && !n.editable && n.clickable &&
+                (n.inBar || n.rect.centerY < viewportHeight(snap) * 0.25f)
+        }.map { n ->
+            val t = AuthRecognizer.safeTextOf(n).trim()
+            val cls = (n.className + " " + n.label + " " + n.role).lowercase()
+            val textBack = t in setOf("‹", "<", "〈", "←", "«", "返回", "返回上页")
+            val classBack = Regex("(^|[\\s_-])(back|back-btn|nav-back|header-back|arrow-left|icon-back)($|[\\s_-])").containsMatchIn(cls)
+            val sc = if (textBack) 30 else if (classBack) 20 else 0
+            S(n, sc)
+        }.filter { it.score > 0 }.sortedByDescending { it.score }
+        return cands.firstOrNull()?.n
+    }
+
+    private fun viewportHeight(snap: PageSnapshot): Float =
+        if (snap.viewportHeight > 0f) snap.viewportHeight else 1920f
 
     // ---------------- 辅助 ----------------
 

@@ -32,11 +32,22 @@ object DomScripts {
         var ariaModal = String(cur.getAttribute('aria-modal') || '').toLowerCase();
         if (role === 'dialog' || role === 'alertdialog' || ariaModal === 'true') { res = true; break; }
         var clsId = (String(cur.getAttribute('class') || '') + ' ' + String(cur.id || '')).toLowerCase();
-        if (/(modal|dialog|popup|sheet|confirm|alert|overlay)/.test(clsId)) {
+        // 类名/ID 按分词匹配弹层关键字，避免 confirmPwd 这类输入框 id 被当成“confirm 弹层”
+        if (/(^|[\s_-])(modal|dialog|popup|sheet|confirm|alert|overlay)([\s_-]|$)/.test(clsId)) {
           var cs2; try { cs2 = window.getComputedStyle(cur); } catch (e2) { cs2 = null; }
           var pos = cs2 ? cs2.position : '';
           var rr = cur.getBoundingClientRect();
           if (pos === 'fixed' || pos === 'absolute' || (winH > 0 && rr.height > 0 && rr.height < winH * 0.92)) { res = true; break; }
+        }
+        // 无障碍语义：role=dialog/alertdialog 或 aria-modal=true
+        var roleAttr = String(cur.getAttribute('role') || '').toLowerCase();
+        if (roleAttr === 'dialog' || roleAttr === 'alertdialog' || cur.getAttribute('aria-modal') === 'true') { res = true; break; }
+        // 无 dialog 类名时：固定/绝对定位的大面积浮层（半透明遮罩或弹窗卡片）
+        var cs3; try { cs3 = window.getComputedStyle(cur); } catch (e3) { cs3 = null; }
+        var p3 = cs3 ? cs3.position : '';
+        if ((p3 === 'fixed' || p3 === 'absolute') && winW > 0 && winH > 0) {
+          var r3 = cur.getBoundingClientRect();
+          if (r3.width >= winW * 0.45 && r3.height >= winH * 0.18) { res = true; break; }
         }
         cur = cur.parentElement; depth++;
       }
@@ -132,7 +143,7 @@ object DomScripts {
         inputLength = v2.length;
         inputValue = v2;
       }
-      var label = norm(el.getAttribute('aria-label') || el.getAttribute('placeholder') || '');
+      var label = norm(el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('alt') || el.getAttribute('placeholder') || '');
       if (!label && el.id) {
         try {
           var lb = document.querySelector('label[for="' + el.id.replace(/"/g, '\\"') + '"]');
@@ -141,9 +152,11 @@ object DomScripts {
       }
       var cls = String(el.getAttribute('class') || '');
       var role = String(el.getAttribute('role') || '').toLowerCase();
-      var allClickable = (tag === 'button' || tag === 'a' || tag === 'input' || tag === 'textarea' || tag === 'select' ||
-        role === 'button' || typeof el.onclick === 'function' || (cs && cs.cursor === 'pointer'));
-      if (!rawText && !editable && !label && !allClickable) continue;
+      var allClickable = isSemanticClickable(tag, role, cls, cs, el);
+      var inDlg = inDialog(el);
+      // 弹窗内的小尺寸图标元素（img/svg/i/span/div 等）：纯图标关闭按钮没有文字，也要进快照供坐标/位置判定
+      var iconCandidate = inDlg && /^(img|svg|i|em|span|div|a|button)$/.test(tag) && r.width <= 160 && r.height <= 160;
+      if (!rawText && !editable && !label && !allClickable && !iconCandidate) continue;
       var inViewport = (r.bottom > 0 && r.right > 0 && r.top < winH && r.left < winW);
       var disabled = (el.disabled === true) || (el.getAttribute('aria-disabled') === 'true');
       registry.push(el);
@@ -156,7 +169,7 @@ object DomScripts {
         className: cls,
         role: role,
         checked: el.checked === true,
-        inDialog: inDialog(el),
+        inDialog: inDlg,
         clickable: isSemanticClickable(tag, role, cls, cs, el),
         clipped: inViewport ? isClipped(el, r) : false,
         obscured: (inViewport && (editable || rawText.length > 0 || label.length > 0)) ? isObscured(el, r) : false,

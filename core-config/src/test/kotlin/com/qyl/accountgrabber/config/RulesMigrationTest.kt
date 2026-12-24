@@ -39,6 +39,14 @@ class RulesMigrationTest {
         }
     }
 
+    @Test fun oldSubmitButtonsGetConfirmModifyPrepended() {
+        val old = Rules(changePassword = com.qyl.accountgrabber.model.ChangePasswordRules(submitButtons = listOf("确定", "保存")))
+        val migrated = RulesCodec.migrate(old)
+        assertEquals(listOf("确认修改", "确定", "保存"), migrated.changePassword.submitButtons)
+        val already = RulesCodec.migrate(migrated)
+        assertEquals(migrated, already)
+    }
+
     @Test fun defaultRulesStayUnchangedAfterMigrate() {
         val def = RulesCodec.defaultRules()
         assertEquals(def, RulesCodec.migrate(def))

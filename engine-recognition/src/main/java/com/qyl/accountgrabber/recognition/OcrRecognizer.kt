@@ -2,6 +2,7 @@ package com.qyl.accountgrabber.recognition
 
 import android.graphics.BitmapFactory
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -18,7 +19,11 @@ class OcrRecognizer : OcrPort {
         TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
     }
 
-    override suspend fun recognizeText(imagePath: String): String? {
+    override suspend fun recognizeText(imagePath: String): String? = recognize(imagePath)?.first
+
+    override suspend fun recognizeTokens(imagePath: String): List<OcrToken> = recognize(imagePath)?.second ?: emptyList()
+
+    private suspend fun recognize(imagePath: String): Pair<String, List<OcrToken>>? {
         val file = File(imagePath)
         if (!file.exists() || file.length() == 0L) return null
         val bitmap = try {
@@ -26,12 +31,39 @@ class OcrRecognizer : OcrPort {
         } catch (_: Throwable) {
             null
         } ?: return null
+        val imageW = bitmap.width
+        val imageH = bitmap.height
         return try {
             val image = InputImage.fromBitmap(bitmap, 0)
-            suspendCancellableCoroutine<String?> { cont ->
+            suspendCancellableCoroutine<Pair<String, List<OcrToken>>?> { cont ->
                 recognizer.process(image)
-                    .addOnSuccessListener { result ->
-                        if (cont.isActive) cont.resume(result.text)
+                    .addOnSuccessListener { result: Text ->
+                        if (cont.isActive) {
+                            val tokens = ArrayList<OcrToken>()
+                            try {
+                                for (block in result.textBlocks) {
+                                    for (line in block.lines) {
+                                        for (el in line.elements) {
+                                            val bb = el.boundingBox
+                                            val txt = el.text
+                                            if (bb != null && txt.isNotBlank()) {
+                                                tokens.add(
+                                                    OcrToken(
+                                                        text = txt,
+                                                        cx = (bb.left + bb.right) / 2f,
+                                                        cy = (bb.top + bb.bottom) / 2f,
+                                                        imageWidth = imageW,
+                                                        imageHeight = imageH,
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            } catch (_: Throwable) {
+                            }
+                            cont.resume(result.text to tokens)
+                        }
                     }
                     .addOnFailureListener {
                         if (cont.isActive) cont.resume(null)

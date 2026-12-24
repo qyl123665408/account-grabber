@@ -29,10 +29,11 @@ interface AccountRepository {
         attemptId: String?,
     ): SaveSuccessResult
 
-    /** 写入 failed 账号记录（已拿到账号但后续步骤失败时使用）。 */
+    /** 写入 failed 账号记录（已拿到账号但后续步骤失败时使用）；改密成功但退出失败时 password 保存已改成的小组密码。 */
     suspend fun saveFailed(
         groupId: Long,
         username: String,
+        password: String? = null,
         initPassword: String?,
         failureStep: String,
         lastError: String?,

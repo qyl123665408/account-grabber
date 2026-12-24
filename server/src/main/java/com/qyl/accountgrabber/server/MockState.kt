@@ -23,8 +23,33 @@ class MockState {
     @Volatile var denyRemaining: Int = 0
     @Volatile var totalVisits: Int = 0
 
-    /** Mock 站点页面变体：standard（默认简洁表单） / uni（仿实测 uni-app 站点：页头登录干扰、屏幕外隐藏表单、自定义按钮、我的/系统设置分层导航、JS confirm 退出） */
+    /** Mock 站点页面变体：standard / uni / popup（计划书 1.02 自动登录+注册成功弹窗） */
     @Volatile var variant: String = "standard"
+
+    // ---- 计划书 1.02 popup 变体控制项（供单测/真机异常场景验收） ----
+    /** 弹窗模式：show=立即出现 / delay=延迟 popupDelayMs 出现 / none=不出现（测无弹窗超时） */
+    @Volatile var popupMode: String = "show"
+    /** 关闭图标：icon=无文字纯图标小叉 / aria=带 aria-label=关闭 / none=不渲染（测关闭失败） */
+    @Volatile var popupClose: String = "icon"
+    @Volatile var popupDelayMs: Int = 650
+    /** 改密成功提示浮层显示时长（毫秒，默认 1000；可设 200 测瞬时提示） */
+    @Volatile var successToastMs: Long = 1000
+    /** 打开站点是否自动登录（false=只在弹窗给账密，关弹窗后停在登录页） */
+    @Volatile var autoLogin: Boolean = true
+    /** 我的页是否渲染页面级“退出登录”入口（false=测退出入口缺失） */
+    @Volatile var logoutEntry: Boolean = true
+    /** 系统设置页改密入口文案（默认“密码修改”；hidden=不渲染，测入口缺失） */
+    @Volatile var changePasswordEntry: String = "密码修改"
+
+    fun resetPopupDefaults() {
+        popupMode = "show"
+        popupClose = "icon"
+        popupDelayMs = 650
+        successToastMs = 1000
+        autoLogin = true
+        logoutEntry = true
+        changePasswordEntry = "密码修改"
+    }
 
     // 更新测试钩子（/mock/update.json）
     @Volatile var updateVersionCode: Int = 2
@@ -93,6 +118,12 @@ class MockState {
         sb.append("\"denyRemaining\":").append(denyRemaining).append(",")
         sb.append("\"totalVisits\":").append(totalVisits).append(",")
         sb.append("\"variant\":\"").append(variant).append("\",")
+        sb.append("\"popupMode\":\"").append(popupMode).append("\",")
+        sb.append("\"popupClose\":\"").append(popupClose).append("\",")
+        sb.append("\"autoLogin\":").append(autoLogin).append(",")
+        sb.append("\"logoutEntry\":").append(logoutEntry).append(",")
+        sb.append("\"changePasswordEntry\":\"").append(changePasswordEntry.replace("\"", "\\\"")).append("\",")
+        sb.append("\"successToastMs\":").append(successToastMs).append(",")
         sb.append("\"updateVersionCode\":").append(updateVersionCode).append(",")
         sb.append("\"updateVersionName\":\"").append(updateVersionName).append("\",")
         sb.append("\"updateForce\":").append(updateForce).append(",")

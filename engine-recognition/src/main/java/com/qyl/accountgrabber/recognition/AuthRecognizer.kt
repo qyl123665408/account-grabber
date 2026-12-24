@@ -270,12 +270,16 @@ object AuthRecognizer {
     }
 
     /** 底部栏“我 / 我的” tab */
-    fun findMeTab(snap: PageSnapshot): PageNode? {
+    fun findMeTab(snap: PageSnapshot): PageNode? = findBottomTab(snap, AuthTexts.ME_TABS)
+
+    /** 底部栏通用 tab 识别（按规则自定义 mineTab 或其他 tab 文案） */
+    fun findBottomTab(snap: PageSnapshot, words: List<String>): PageNode? {
         val vh = viewportH(snap)
+        val compactWords = words.map { AuthTexts.compact(it) }.filter { it.isNotEmpty() }.ifEmpty { AuthTexts.ME_TABS }
         data class S(val n: PageNode, val score: Int)
         val cands = snap.nodes.filter { n ->
             n.visible && n.enabled && n.inViewport && !n.clipped && !n.obscured && !n.editable &&
-                AuthTexts.ME_TABS.any { AuthTexts.compact(textOf(n)) == it }
+                compactWords.any { AuthTexts.compact(textOf(n)) == it }
         }.map { n ->
             var sc = 0
             if (n.inBar) sc += 20
@@ -314,7 +318,7 @@ object AuthRecognizer {
         val vh = viewportH(snap)
         data class S(val n: PageNode, val score: Int)
         val cands = snap.nodes.filter { n ->
-            if (!n.visible || !n.enabled || n.inDialog || n.editable) return@filter false
+            if (!n.visible || !n.enabled || n.inDialog || n.editable || n.obscured) return@filter false
             val t = AuthTexts.compact(textOf(n))
             if (t.isEmpty() || t.length > 16) return@filter false
             if (t == "退出" || t == "注销") return@filter false
