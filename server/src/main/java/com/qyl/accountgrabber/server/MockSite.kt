@@ -609,13 +609,24 @@ class MockSite(private val state: MockState) {
         val delayScript = if (state.popupMode == "delay") {
             "setTimeout(function(){var p=document.getElementById('regPopup');if(p)p.style.display='flex';},${state.popupDelayMs});"
         } else ""
+        // V1.1.1：real 结构模拟真实站点节点顺序——父节点直接文本是值、子元素才是“账号：”标签
+        val accountLine = if (state.popupDom == "real") {
+            """<div class="reg-line"><span class="reg-label">账号：</span>${s.account}</div>"""
+        } else {
+            """<div class="reg-line">账号：<b>${s.account}</b></div>"""
+        }
+        val passwordLine = if (state.popupDom == "real") {
+            """<div class="reg-line"><span class="reg-label">密码：</span>${s.initialPassword}</div>"""
+        } else {
+            """<div class="reg-line">密码：<b>${s.initialPassword}</b></div>"""
+        }
         return """
             <div id="regPopup" class="uni-popup" role="dialog" aria-modal="true"$hidden>
               <div class="popup-box">
                 ${popupCloseHtml()}
                 <div class="reg-title">您已成功注册！</div>
-                <div class="reg-line">账号：<b>${s.account}</b></div>
-                <div class="reg-line">密码：<b>${s.initialPassword}</b></div>
+                $accountLine
+                $passwordLine
                 <div class="reg-tip">请截图保存，防止账号丢失！</div>
                 <button type="button" class="reg-btn" onclick="document.getElementById('regPopup').style.display='none'">我已截图</button>
               </div>
@@ -792,6 +803,7 @@ class MockSite(private val state: MockState) {
         // 1.02 popup 变体控制项
         param(session, "popup")?.let { v -> if (v in setOf("show", "delay", "none")) state.popupMode = v }
         param(session, "popupClose")?.let { v -> if (v in setOf("icon", "aria", "none")) state.popupClose = v }
+        param(session, "popupDom")?.let { v -> if (v in setOf("flat", "real")) state.popupDom = v }
         param(session, "popupDelayMs")?.toIntOrNull()?.let { state.popupDelayMs = it.coerceIn(0, 10000) }
         param(session, "successToastMs")?.toLongOrNull()?.let { state.successToastMs = it.coerceIn(50, 10000) }
         param(session, "autoLogin")?.let { state.autoLogin = it == "1" || it == "true" || it == "on" }

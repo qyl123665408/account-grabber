@@ -51,6 +51,8 @@ data class PageNode(
 @Serializable
 data class PageSnapshot(
     val pageText: String = "",
+    /** V1.1.1：当前最上层可见弹窗根的视觉文本（innerText，按行保留；无弹窗时为空） */
+    val dialogText: String = "",
     val nodes: List<PageNode> = emptyList(),
     val finalUrl: String = "",
     val title: String = "",

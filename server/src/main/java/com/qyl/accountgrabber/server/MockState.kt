@@ -42,6 +42,8 @@ class MockState {
     @Volatile var changePasswordEntry: String = "密码修改"
     /** 我的页是否使用内部滚动容器（模拟真实站点：底部导航固定、window 不可滚动，退出登录在内部列表最下方） */
     @Volatile var nestedScroll: Boolean = false
+    /** V1.1.1 弹窗 DOM 结构：flat=值在子<b>里（旧结构）/ real=标签是子元素、值是父节点直接文本（真实站点同节点顺序） */
+    @Volatile var popupDom: String = "flat"
 
     fun resetPopupDefaults() {
         popupMode = "show"
@@ -52,6 +54,7 @@ class MockState {
         logoutEntry = true
         changePasswordEntry = "密码修改"
         nestedScroll = false
+        popupDom = "flat"
     }
 
     // 更新测试钩子（/mock/update.json）
@@ -127,6 +130,7 @@ class MockState {
         sb.append("\"logoutEntry\":").append(logoutEntry).append(",")
         sb.append("\"changePasswordEntry\":\"").append(changePasswordEntry.replace("\"", "\\\"")).append("\",")
         sb.append("\"nestedScroll\":").append(nestedScroll).append(",")
+        sb.append("\"popupDom\":\"").append(popupDom).append("\",")
         sb.append("\"successToastMs\":").append(successToastMs).append(",")
         sb.append("\"updateVersionCode\":").append(updateVersionCode).append(",")
         sb.append("\"updateVersionName\":\"").append(updateVersionName).append("\",")

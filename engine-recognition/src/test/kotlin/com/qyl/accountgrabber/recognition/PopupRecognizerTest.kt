@@ -56,6 +56,58 @@ class PopupRecognizerTest {
     }
 
     @Test
+    fun `real site DOM order parent value before child label extracts correct pair via dialogText`() {
+        // 真实站点节点顺序：父节点直接文本是值，子元素才是“账号：/密码：”标签
+        val nodes = listOf(
+            node(1, text = "您已成功注册！", inDialog = true, x = 150f, y = 540f),
+            node(2, text = "QMJU872", inDialog = true, x = 150f, y = 600f, w = 760f),
+            node(3, text = "账号：", inDialog = true, x = 150f, y = 600f, w = 120f),
+            node(4, text = "809954", inDialog = true, x = 150f, y = 650f, w = 760f),
+            node(5, text = "密码：", inDialog = true, x = 150f, y = 650f, w = 120f),
+            node(6, text = "请截图保存，防止账号丢失！", inDialog = true, x = 150f, y = 710f),
+        )
+        val pageText = "您已成功注册！ 账号： QMJU872 密码： 809954 请截图保存，防止账号丢失！"
+        // 证明旧逻辑按节点顺序平铺会错配：账号被提取成 809954
+        val flat = nodes.joinToString("\n") { it.text }
+        val rules = Rules()
+        val old = TextMatcher.extractByRegexes(flat, rules.claim.popup.accountRegex, rules.claim.popup.passwordRegex)
+        assertEquals("809954", old.account)
+        assertFalse(old.complete)
+
+        val withVisual = PageSnapshot(
+            pageText = pageText,
+            dialogText = "您已成功注册！\n账号： QMJU872\n密码： 809954\n请截图保存，防止账号丢失！",
+            nodes = nodes, finalUrl = "https://demo.example/", viewportWidth = 1080f, viewportHeight = 1920f,
+        )
+        assertTrue("视觉顺序 dialogText 可立即识别弹窗", PopupRecognizer.isVisible(withVisual, rules))
+        val d1 = PopupRecognizer.extract(withVisual, rules)
+        assertTrue(d1.complete)
+        assertEquals("QMJU872", d1.account)
+        assertEquals("809954", d1.initPassword)
+    }
+
+    @Test
+    fun `kotlin visual line fallback pairs parent value with child label when dialogText missing`() {
+        val nodes = listOf(
+            node(1, text = "您已成功注册！", inDialog = true, x = 150f, y = 540f),
+            node(2, text = "QMJU872", inDialog = true, x = 150f, y = 600f, w = 760f),
+            node(3, text = "账号：", inDialog = true, x = 150f, y = 600f, w = 120f),
+            node(4, text = "809954", inDialog = true, x = 150f, y = 650f, w = 760f),
+            node(5, text = "密码：", inDialog = true, x = 150f, y = 650f, w = 120f),
+            node(6, text = "请截图保存，防止账号丢失！", inDialog = true, x = 150f, y = 710f),
+        )
+        val snap = PageSnapshot(
+            pageText = "您已成功注册！ 账号： QMJU872 密码： 809954 请截图保存，防止账号丢失！",
+            nodes = nodes, finalUrl = "https://demo.example/", viewportWidth = 1080f, viewportHeight = 1920f,
+        )
+        assertTrue(PopupRecognizer.isVisible(snap, Rules()))
+        val d = PopupRecognizer.extract(snap, Rules())
+        assertTrue(d.complete)
+        assertEquals("QMJU872", d.account)
+        assertEquals("809954", d.initPassword)
+    }
+
+    @Test
     fun `popup extraction is limited to dialog nodes and ignores residual page text`() {
         val snap = snap(
             popupNodes(),

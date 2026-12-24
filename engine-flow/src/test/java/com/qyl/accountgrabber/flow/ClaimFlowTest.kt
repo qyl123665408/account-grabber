@@ -463,6 +463,33 @@ class ClaimFlowTest {
         }
     }
 
+    // ---------------- V1.1.1 OCR 兜底不覆盖完整 OCR 账号 ----------------
+
+    @Test
+    fun `popup OCR fallback adopts complete OCR pair instead of wrong DOM account`() {
+        val ocrText = "您已成功注册！\n账号：QMJU872\n密码：809954\n请截图保存，防止账号丢失！"
+        val h = Harness(loginPageSnap(), ocr = FakeOcr(text = ocrText))
+        wirePopupSite(h)
+        // 模拟真实 bug 现场：DOM 视觉错序/不完整，只提取到错误账号 809954，缺密码
+        val broken = popupSnap(account = "809954", pwd = null)
+        h.gateway.snapshot = broken
+        h.gateway.onLoad = { h.gateway.snapshot = broken }
+        h.gateway.screenshotResult = "mock-shot.png"
+        val out = h.run()
+        val diag = "type=${out.failureType} step=${out.failureStep} msg=${out.errorMessage}"
+        assertEquals(diag, ClaimResult.SUCCESS, out.result)
+        assertEquals("QMJU872", out.account)
+        assertEquals("809954", out.initPassword)
+        assertEquals(1, h.repo.success.size)
+        assertEquals("QMJU872", h.repo.success.single().username)
+        assertEquals("809954", h.repo.success.single().initPassword)
+        assertTrue(
+            "OCR 完整时应整对使用 OCR 结果并记录 WARN",
+            h.logs.entries.any { it.level == LogLevel.WARN && it.step == "CLAIM_POPUP_EXTRACT" && it.message.contains("采用完整 OCR 账密对") },
+        )
+        assertTrue(h.logs.entries.any { it.step == "CLAIM_POPUP_EXTRACT" && it.message.contains("OCR 兜底成功") })
+    }
+
     // ---------------- 成功主流程 ----------------
 
     @Test

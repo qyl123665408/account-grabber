@@ -349,9 +349,18 @@ class ClaimFlow(
             if (!text.isNullOrBlank()) {
                 val ocrDist = PopupRecognizer.extractFromText(text, rules)
                 if (ocrDist.complete && (info.visible || PopupRecognizer.textLooksLikePopup(text, rules))) {
+                    // V1.1.1：OCR 完整时整对采用 OCR 账号+密码，禁止用不完整 DOM 里错误的账号去覆盖 OCR 的正确账号
+                    val conflict = ext.anyFound && (ext.account != ocrDist.account || ext.initPassword != ocrDist.initPassword)
+                    if (conflict) {
+                        trace.log(
+                            LogLevel.WARN, "CLAIM_POPUP_EXTRACT",
+                            "DOM 弹窗账密不完整且与 OCR 不一致，采用完整 OCR 账密对（DOM账号=${trace.maskAccount(ext.account)}，OCR账号=${trace.maskAccount(ocrDist.account)}）",
+                            ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+                        )
+                    }
                     ext = DistributionInfo(
-                        account = ext.account ?: ocrDist.account,
-                        initPassword = ext.initPassword ?: ocrDist.initPassword,
+                        account = ocrDist.account,
+                        initPassword = ocrDist.initPassword,
                         hasMarker = true,
                     )
                     trace.log(
@@ -944,16 +953,29 @@ class ClaimFlow(
             val text = if (shotPath != null) ocr.recognizeText(shotPath) else null
             if (!text.isNullOrBlank()) {
                 val ocrDist = recognition.extractDistributionFromText(text, rules)
-                val merged = DistributionInfo(
-                    account = lastDist?.account ?: ocrDist.account,
-                    initPassword = lastDist?.initPassword ?: ocrDist.initPassword,
-                    hasMarker = (lastDist?.hasMarker == true) || ocrDist.hasMarker,
-                )
-                if (merged.complete) {
+                val domDist = lastDist
+                if (ocrDist.complete) {
+                    // V1.1.1：OCR 完整时整对采用 OCR，避免不完整 DOM 的错误账号覆盖 OCR 正确账号
+                    if (domDist?.anyFound == true && (domDist.account != ocrDist.account || domDist.initPassword != ocrDist.initPassword)) {
+                        trace.log(
+                            LogLevel.WARN, "AWAIT_DISTRIBUTION",
+                            "DOM 分发信息不完整且与 OCR 不一致，采用完整 OCR 账密对（DOM账号=${trace.maskAccount(domDist.account)}，OCR账号=${trace.maskAccount(ocrDist.account)}）",
+                            ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot,
+                        )
+                    }
+                    val merged = DistributionInfo(
+                        account = ocrDist.account,
+                        initPassword = ocrDist.initPassword,
+                        hasMarker = (domDist?.hasMarker == true) || ocrDist.hasMarker,
+                    )
                     trace.log(LogLevel.INFO, "AWAIT_DISTRIBUTION", "DOM 未取到完整分发信息，OCR 兜底成功", ctx.group.id, ctx.task.id, ctx.attemptId, ctx.slot)
                     return merged
                 }
-                lastDist = merged
+                lastDist = DistributionInfo(
+                    account = domDist?.account ?: ocrDist.account,
+                    initPassword = domDist?.initPassword ?: ocrDist.initPassword,
+                    hasMarker = (domDist?.hasMarker == true) || ocrDist.hasMarker,
+                )
             }
         }
         val d = lastDist ?: DistributionInfo()

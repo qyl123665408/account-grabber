@@ -11,6 +11,8 @@ object DomScripts {
 (function(){
   try {
     function norm(s){ return String(s||'').replace(/[\u200b\u200c\u200d\ufeff]/g,'').replace(/[\s\u00a0\u3000]+/g,' ').trim(); }
+    // 弹窗文本保留视觉行结构：每行内部折叠空白，空行丢弃
+    function normLines(s){ return String(s||'').replace(/\r/g,'').split('\n').map(function(x){ return norm(x); }).filter(function(x){ return x.length > 0; }).join('\n'); }
     var winW = window.innerWidth || 0, winH = window.innerHeight || 0;
     var visCache = new Map();
     function styleVisible(el){
@@ -177,6 +179,9 @@ object DomScripts {
     var registry = [];
     var nodes = [];
     var id = 0;
+    // V1.1.1：弹窗根元素去重收集（取最上层可见弹层根，保留视觉行顺序）
+    var dialogRoots = [];
+    var dialogRootSeen = [];
     for (var i = 0; i < all.length; i++) {
       var el = all[i];
       var tag = el.tagName ? el.tagName.toLowerCase() : '';
@@ -224,6 +229,15 @@ object DomScripts {
         } catch (e2) {}
       }
       var inDlg = inDialog(el);
+      if (inDlg) {
+        // 沿 DOM 向上找最外层仍属于弹层的祖先（排除页面根节点），同一弹层只保留一个根
+        var dtop = el, dp = el.parentElement, dd = 0;
+        while (dp && dp.nodeType === 1 && dd < 20) {
+          if (!inDialog(dp) || isPageRoot(dp)) break;
+          dtop = dp; dp = dp.parentElement; dd++;
+        }
+        if (dialogRootSeen.indexOf(dtop) < 0) { dialogRootSeen.push(dtop); dialogRoots.push(dtop); }
+      }
       // 弹窗内的小尺寸图标元素（img/svg/i/span/div 等）：纯图标关闭按钮没有文字，也要进快照供坐标/位置判定
       var iconCandidate = inDlg && /^(img|svg|i|em|span|div|a|button)$/.test(tag) && r.width <= 160 && r.height <= 160;
       if (!rawText && !editable && !label && !allClickable && !iconCandidate) continue;
@@ -257,8 +271,20 @@ object DomScripts {
     }
     window.__agNodes = registry;
     var pageText = norm(document.body ? document.body.innerText : '');
+    // V1.1.1：优先 innerText（视觉行），不可用回退 textContent；多个弹窗根按 DOM 顺序合并
+    var dialogText = '';
+    for (var di = 0; di < dialogRoots.length; di++) {
+      var droot = dialogRoots[di];
+      if (!styleVisible(droot)) continue;
+      var dtext = '';
+      try { dtext = String(droot.innerText || ''); } catch (de) {}
+      if (!norm(dtext)) { try { dtext = String(droot.textContent || ''); } catch (de2) {} }
+      dtext = normLines(dtext);
+      if (dtext) dialogText += (dialogText ? '\n' : '') + dtext;
+    }
     return JSON.stringify({
       pageText: pageText,
+      dialogText: dialogText,
       nodes: nodes,
       finalUrl: location.href,
       title: document.title,

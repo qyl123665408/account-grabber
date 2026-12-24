@@ -55,13 +55,40 @@ object PopupRecognizer {
     fun dialogNodes(snap: PageSnapshot): List<PageNode> =
         snap.nodes.filter { it.inDialog && it.visible && it.enabled }
 
-    private fun dialogText(nodes: List<PageNode>): String =
-        nodes.filter { !it.editable && it.text.isNotBlank() }
-            .joinToString("\n") { it.text }
+    /**
+     * V1.1.1：Kotlin 侧视觉行兜底。节点顺序可能与视觉顺序不一致（父节点值在子标签之前），
+     * 按 rect 的 y/x 还原视觉行；同一行内冒号标签优先于纯值，避免把“账号：809954”提取成错误账号。
+     */
+    private fun dialogText(nodes: List<PageNode>): String {
+        val textNodes = nodes.filter { !it.editable && it.text.isNotBlank() }
+        if (textNodes.isEmpty()) return ""
+        val sorted = textNodes.sortedWith(compareBy({ it.rect.centerY }, { it.rect.x }))
+        val lines = mutableListOf<MutableList<PageNode>>()
+        for (n in sorted) {
+            val last = lines.lastOrNull()
+            if (last != null && kotlin.math.abs(last.first().rect.centerY - n.rect.centerY) <= 24f) {
+                last += n
+            } else {
+                lines += mutableListOf(n)
+            }
+        }
+        return lines.joinToString("\n") { line ->
+            line.sortedWith(
+                compareBy(
+                    {
+                        val t = it.text.trimEnd()
+                        if (t.endsWith("：") || t.endsWith(":")) 0 else 1
+                    },
+                    { it.rect.x },
+                ),
+            ).joinToString(" ") { it.text.trim() }
+        }
+    }
 
     fun info(snap: PageSnapshot, rules: Rules): PopupInfo {
         val inDialog = dialogNodes(snap)
-        val dText = dialogText(inDialog)
+        // V1.1.1：优先使用快照注入脚本取到的最上层弹窗根视觉文本（innerText）；无则用 Kotlin 视觉行兜底
+        val dText = snap.dialogText.trim().ifBlank { dialogText(inDialog) }
         val strong = strongMarkers(rules)
         val text = dText.ifBlank { snap.pageText }
         val hasStrong = containsAny(text, strong)

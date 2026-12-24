@@ -247,6 +247,9 @@ fun SettingsScreen(vm: AppViewModel) {
                 OutlinedButton(onClick = { vm.mockControl("reset=1&variant=uni") }) { Text("切回旧版 uni 变体") }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = { vm.mockControl("reset=1&variant=popup&popup=show&popupClose=icon&popupDom=real") }) { Text("弹窗变体·真实 DOM 顺序") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedButton(onClick = { vm.mockControl("updateVersionCode=2&updateVersionName=2.0.0&updateForce=0") }) { Text("模拟有新版本 2.0.0") }
             }
             if (mockSummary.isNotBlank()) {
