@@ -3,6 +3,7 @@ package com.qyl.accountgrabber.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,6 +17,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -35,9 +38,11 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.qyl.accountgrabber.model.AccountInfo
 import com.qyl.accountgrabber.model.ExportFormat
 import com.qyl.accountgrabber.model.GroupInfo
 import com.qyl.accountgrabber.model.GroupStatus
+import com.qyl.accountgrabber.model.SchedulerState
 
 @Composable
 fun GroupsScreen(vm: AppViewModel) {
@@ -105,7 +110,7 @@ fun GroupsScreen(vm: AppViewModel) {
             title = "修改「${g.name}」组密码",
             label = "新组密码",
             initial = "",
-            hint = "仅影响之后领取的账号；已领取账号密码不变。",
+            hint = "仅影响之后领取的账号；已领取账号的密码不变。",
             confirmText = "更新",
             onDismiss = { pwdTarget = null },
             onConfirm = { pwd -> vm.updateGroupPassword(g.id, pwd); pwdTarget = null },
@@ -179,23 +184,28 @@ fun TextInputDialog(
     )
 }
 
-// ======================= 账号列表（V1.012：按分组折叠，只显示成功账号） =======================
+// ======================= 账号列表（V1.014：分组折叠、账号/密码字段、手动添加与删除确认） =======================
 
 @Composable
 fun AccountsScreen(vm: AppViewModel) {
     val groups by vm.groups.collectAsState()
     val expanded by vm.expandedGroups.collectAsState()
     val groupAccounts by vm.groupAccounts.collectAsState()
+    val snap by vm.snapshot.collectAsState()
     var showExport by remember { mutableStateOf(false) }
+    var showAdd by remember { mutableStateOf(false) }
 
     Column(Modifier.padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("成功账号（按分组）", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            OutlinedButton(onClick = {
+                if (groups.isEmpty()) vm.toast("请先到分组页新建分组") else showAdd = true
+            }) { Text("手动添加") }
             OutlinedButton(onClick = { vm.refreshAll() }) { Text("刷新") }
             Button(onClick = { showExport = true }) { Text("导出") }
         }
         Text(
-            "只显示改密成功的账号；点击分组展开查看账号名和账号密码。领取失败请到「日志」查看。",
+            "只显示改密成功的账号；点击分组查看账号和密码。领取失败请到「日志」查看。",
             style = MaterialTheme.typography.bodySmall,
         )
         LazyColumn(
@@ -211,10 +221,21 @@ fun AccountsScreen(vm: AppViewModel) {
                     g = g,
                     expanded = g.id in expanded,
                     state = groupAccounts[g.id],
+                    isSchedulerRunningThisGroup = snap.state == SchedulerState.RUNNING && snap.currentGroup?.id == g.id,
                     vm = vm,
                 )
             }
         }
+    }
+
+    if (showAdd) {
+        ManualAddAccountDialog(
+            groups = groups,
+            onDismiss = { showAdd = false },
+            onAdd = { gid, username, password, onResult ->
+                vm.addManualAccount(gid, username, password, onResult)
+            },
+        )
     }
 
     if (showExport) {
@@ -230,13 +251,104 @@ fun AccountsScreen(vm: AppViewModel) {
 }
 
 @Composable
+private fun ManualAddAccountDialog(
+    groups: List<GroupInfo>,
+    onDismiss: () -> Unit,
+    onAdd: (groupId: Long, username: String, password: String, onResult: (String?) -> Unit) -> Unit,
+) {
+    var selectedId by remember { mutableStateOf(groups.firstOrNull()?.id) }
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var menuExpanded by remember { mutableStateOf(false) }
+    var submitting by remember { mutableStateOf(false) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    val selected = groups.firstOrNull { it.id == selectedId }
+
+    AlertDialog(
+        onDismissRequest = { if (!submitting) onDismiss() },
+        title = { Text("手动添加账号") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("分组", style = MaterialTheme.typography.titleSmall)
+                Box {
+                    OutlinedButton(
+                        onClick = { if (!submitting) menuExpanded = true },
+                        enabled = !submitting,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            selected?.let { "组 #${it.id} · ${it.name}（${it.claimed}/${it.sizeLimit}）" } ?: "请选择分组",
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text("▾")
+                    }
+                    DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                        groups.forEach { g ->
+                            DropdownMenuItem(
+                                text = { Text("组 #${g.id} · ${g.name}（${g.claimed}/${g.sizeLimit}）") },
+                                onClick = {
+                                    selectedId = g.id
+                                    errorText = null
+                                    menuExpanded = false
+                                },
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = username,
+                    onValueChange = { username = it; errorText = null },
+                    label = { Text("账号") },
+                    singleLine = true,
+                    enabled = !submitting,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it; errorText = null },
+                    label = { Text("密码") },
+                    singleLine = true,
+                    enabled = !submitting,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                errorText?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                Text("仅保存到本 App 的本机记录，不访问网站、不修改网站账号。", style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !submitting && selectedId != null,
+                onClick = {
+                    val gid = selectedId ?: return@TextButton
+                    submitting = true
+                    errorText = null
+                    onAdd(gid, username, password) { error ->
+                        submitting = false
+                        if (error == null) onDismiss() else errorText = error
+                    }
+                },
+            ) { Text(if (submitting) "添加中…" else "添加") }
+        },
+        dismissButton = {
+            TextButton(enabled = !submitting, onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+@Composable
 private fun GroupAccountsCard(
     g: GroupInfo,
     expanded: Boolean,
     state: GroupAccountsState?,
+    isSchedulerRunningThisGroup: Boolean,
     vm: AppViewModel,
 ) {
     val clipboard = LocalClipboardManager.current
+    var deleteTarget by remember { mutableStateOf<AccountInfo?>(null) }
+    var deletingId by remember { mutableStateOf<Long?>(null) }
+    var deleteError by remember { mutableStateOf<String?>(null) }
     Card(
         Modifier
             .fillMaxWidth()
@@ -268,13 +380,17 @@ private fun GroupAccountsCard(
                 items.forEach { a ->
                     val pwd = a.password ?: ""
                     Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("账号名：${a.username}")
+                        Text("账号：${a.username}")
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("账号密码：$pwd", modifier = Modifier.weight(1f))
+                            Text("密码：$pwd", modifier = Modifier.weight(1f))
                             TextButton(onClick = {
                                 clipboard.setText(AnnotatedString("${a.username},$pwd"))
-                                vm.toast("已复制：账号名,账号密码")
+                                vm.toast("已复制：账号,密码")
                             }) { Text("复制") }
+                            TextButton(onClick = {
+                                deleteError = null
+                                deleteTarget = a
+                            }) { Text("删除") }
                         }
                     }
                 }
@@ -288,6 +404,42 @@ private fun GroupAccountsCard(
                 }
             }
         }
+    }
+
+    deleteTarget?.let { a ->
+        val deleting = deletingId == a.id
+        AlertDialog(
+            onDismissRequest = { if (!deleting) deleteTarget = null },
+            title = { Text("删除账号？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "将删除本机保存的账号「${a.username}」（分组 #${g.id}）。\n" +
+                            "仅删除本 App 的账号记录，不影响网站账号；删除后不可恢复。" +
+                            if (isSchedulerRunningThisGroup) "\n当前调度正在运行，删除后可能会按分组规则补领；建议先暂停调度。" else ""
+                    )
+                    deleteError?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !deleting,
+                    onClick = {
+                        deletingId = a.id
+                        deleteError = null
+                        vm.deleteAccount(a.id, a.username) { error ->
+                            deletingId = null
+                            if (error == null) deleteTarget = null else deleteError = error
+                        }
+                    },
+                ) { Text(if (deleting) "删除中…" else "确认删除") }
+            },
+            dismissButton = {
+                TextButton(enabled = !deleting, onClick = { deleteTarget = null }) { Text("取消") }
+            },
+        )
     }
 }
 

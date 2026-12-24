@@ -21,6 +21,8 @@ import com.qyl.accountgrabber.model.IsolationBackend
 import com.qyl.accountgrabber.model.LogEntry
 import com.qyl.accountgrabber.model.LogLevel
 import com.qyl.accountgrabber.model.LogRepository
+import com.qyl.accountgrabber.model.ManualAccountRules
+import com.qyl.accountgrabber.model.ManualAddAccountResult
 import com.qyl.accountgrabber.model.OcrMode
 import com.qyl.accountgrabber.model.RunMode
 import com.qyl.accountgrabber.model.SaveSuccessResult
@@ -137,6 +139,60 @@ class AccountRepositoryImpl(
             db.groupDao().updateStatus(groupId, GroupStatus.COMPLETED.name, time.now())
         }
         SaveSuccessResult(accountId = accountId, groupCompleted = completed, groupSuccessCount = count)
+    }
+
+    override suspend fun insertManualAccount(
+        groupId: Long,
+        username: String,
+        password: String,
+        createdAt: Long,
+    ): ManualAddAccountResult = db.withTransaction {
+        val dao = db.accountDao()
+        val group = db.groupDao().get(groupId)
+            ?: return@withTransaction ManualAddAccountResult.Rejected("分组不存在")
+        val normalizedUsername = ManualAccountRules.normalizeUsername(username)
+        ManualAccountRules.validateInput(normalizedUsername, password)?.let {
+            return@withTransaction ManualAddAccountResult.Rejected(it)
+        }
+        ManualAccountRules.validateDuplicate(
+            dao.findSuccessDuplicate(groupId, normalizedUsername, null) != null
+        )?.let {
+            return@withTransaction ManualAddAccountResult.Rejected(it)
+        }
+        val countBefore = dao.countByStatus(groupId, AccountStatus.SUCCESS.name)
+        ManualAccountRules.validateCapacity(countBefore, group.sizeLimit)?.let {
+            return@withTransaction ManualAddAccountResult.Rejected(it)
+        }
+        val accountId = dao.insert(
+            AccountEntity(
+                groupId = groupId,
+                username = normalizedUsername,
+                passwordCipher = cipher.encrypt(password),
+                initPasswordCipher = null,
+                status = AccountStatus.SUCCESS.name,
+                createdAt = createdAt,
+                sourceTaskId = null,
+                sourceSlot = null,
+                attemptId = null,
+            )
+        )
+        val count = dao.countByStatus(groupId, AccountStatus.SUCCESS.name)
+        var completed = false
+        if (count >= group.sizeLimit && group.status != GroupStatus.COMPLETED.name) {
+            completed = true
+            db.groupDao().updateStatus(groupId, GroupStatus.COMPLETED.name, time.now())
+        }
+        ManualAddAccountResult.Success(
+            accountId = accountId,
+            username = normalizedUsername,
+            groupCompleted = completed,
+            groupSuccessCount = count,
+        )
+    }
+
+    override suspend fun deleteAccount(accountId: Long): Boolean = db.withTransaction {
+        // V1.014：只删本地 accounts 记录，不改分组状态，不删日志/证据，不访问网站
+        db.accountDao().deleteById(accountId) > 0
     }
 
     override suspend fun saveFailed(

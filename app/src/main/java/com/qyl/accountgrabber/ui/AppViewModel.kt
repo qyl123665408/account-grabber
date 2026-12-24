@@ -14,7 +14,9 @@ import com.qyl.accountgrabber.model.AppConfig
 import com.qyl.accountgrabber.model.ExportFormat
 import com.qyl.accountgrabber.model.GroupInfo
 import com.qyl.accountgrabber.model.LogEntry
+import com.qyl.accountgrabber.model.ManualAddAccountResult
 import com.qyl.accountgrabber.model.SchedulerState
+import com.qyl.accountgrabber.model.SystemTimeSource
 import com.qyl.accountgrabber.model.UpdateMeta
 import com.qyl.accountgrabber.service.AutomationService
 import com.qyl.accountgrabber.update.DownloadResult
@@ -309,6 +311,53 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---------------- 账号与导出 ----------------
 
+    /** V1.014：手动添加本地账号；成功后展开所选分组并刷新成功数与列表。回调 null=成功，非 null=失败原因。 */
+    fun addManualAccount(
+        groupId: Long,
+        username: String,
+        password: String,
+        onResult: (String?) -> Unit = {},
+    ) = scope.launch {
+        try {
+            when (val r = container.accountRepo.insertManualAccount(groupId, username, password, SystemTimeSource.now())) {
+                is ManualAddAccountResult.Success -> {
+                    expandedGroups.value = expandedGroups.value + groupId
+                    refreshAccounts()
+                    toast("已添加账号：${r.username}")
+                    onResult(null)
+                }
+                is ManualAddAccountResult.Rejected -> {
+                    toast(r.reason)
+                    onResult(r.reason)
+                }
+            }
+        } catch (t: Throwable) {
+            val msg = "添加失败：${t.message ?: t.javaClass.simpleName}"
+            toast(msg)
+            onResult(msg)
+        }
+    }
+
+    /** V1.014：删除本地账号；完成后刷新分组成功数与已展开列表。回调 null=成功，非 null=失败原因。 */
+    fun deleteAccount(accountId: Long, username: String, onResult: (String?) -> Unit = {}) = scope.launch {
+        try {
+            val ok = container.accountRepo.deleteAccount(accountId)
+            if (ok) {
+                refreshAccounts()
+                toast("已删除账号：$username")
+                onResult(null)
+            } else {
+                val msg = "删除失败：账号不存在或已删除"
+                toast(msg)
+                onResult(msg)
+            }
+        } catch (t: Throwable) {
+            val msg = "删除失败：${t.message ?: t.javaClass.simpleName}"
+            toast(msg)
+            onResult(msg)
+        }
+    }
+
     fun export(format: ExportFormat, groupId: Long?, includeInitPassword: Boolean) = scope.launch {
         try {
             // V1.012：只导出成功账号（仓库层固定过滤 SUCCESS）
@@ -348,12 +397,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // ---------------- 设置与规则 ----------------
 
     fun saveConfig(newConfig: AppConfig) = scope.launch {
-        val errors = AppConfigValidator.validate(newConfig)
+        // V1.014：正常成功不再等待，成功延迟固定 0（旧字段仅为兼容保留）
+        val normalized = newConfig.copy(successDelaySec = 0)
+        val errors = AppConfigValidator.validate(normalized)
         if (errors.isNotEmpty()) {
             toast("配置校验失败：${errors.joinToString("；")}")
             return@launch
         }
-        container.configRepo.save(newConfig)
+        container.configRepo.save(normalized)
         config.value = container.configRepo.load()
         container.refreshServerCaches()
         toast("设置已保存")

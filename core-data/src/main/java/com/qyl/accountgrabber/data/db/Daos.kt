@@ -101,6 +101,10 @@ interface AccountDao {
 
     @Query("DELETE FROM accounts WHERE group_id = :groupId")
     suspend fun deleteByGroup(groupId: Long)
+
+    /** V1.014：按 id 删除单条本地账号记录，返回受影响行数 */
+    @Query("DELETE FROM accounts WHERE id = :accountId")
+    suspend fun deleteById(accountId: Long): Int
 }
 
 @Dao

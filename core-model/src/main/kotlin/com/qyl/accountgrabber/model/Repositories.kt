@@ -57,6 +57,17 @@ interface AccountRepository {
     suspend fun countAccounts(groupId: Long? = null, status: AccountStatus? = null): Int
 
     suspend fun listForExport(groupIds: List<Long>? = null): List<AccountInfo>
+
+    /** V1.014：手动添加本地成功账号（同组去重、组满拒绝；不访问网站、不修改网站账号）。 */
+    suspend fun insertManualAccount(
+        groupId: Long,
+        username: String,
+        password: String,
+        createdAt: Long,
+    ): ManualAddAccountResult
+
+    /** V1.014：按 id 删除本地账号记录；返回是否确实删除了一条记录。 */
+    suspend fun deleteAccount(accountId: Long): Boolean
 }
 
 data class SaveSuccessResult(
@@ -64,6 +75,36 @@ data class SaveSuccessResult(
     val groupCompleted: Boolean,
     val groupSuccessCount: Int,
 )
+
+/** V1.014 手动添加账号结果 */
+sealed interface ManualAddAccountResult {
+    data class Success(
+        val accountId: Long,
+        val username: String,
+        val groupCompleted: Boolean,
+        val groupSuccessCount: Int,
+    ) : ManualAddAccountResult
+
+    data class Rejected(val reason: String) : ManualAddAccountResult
+}
+
+/** V1.014 手动添加账号的校验规则（纯逻辑，便于 JVM 单测）。 */
+object ManualAccountRules {
+    fun normalizeUsername(raw: String): String = raw.trim()
+
+    /** 账号去首尾空白后非空；密码检查去首尾空白后非空，但保存时保留原值。 */
+    fun validateInput(username: String, password: String): String? {
+        if (username.trim().isEmpty()) return "账号不能为空"
+        if (password.trim().isEmpty()) return "密码不能为空"
+        return null
+    }
+
+    fun validateDuplicate(exists: Boolean): String? =
+        if (exists) "该账号已存在" else null
+
+    fun validateCapacity(successCount: Int, sizeLimit: Int): String? =
+        if (successCount >= sizeLimit) "该组已满，请选择其他分组或新建分组" else null
+}
 
 interface TaskRepository {
     suspend fun listTasks(): List<TaskRecord>

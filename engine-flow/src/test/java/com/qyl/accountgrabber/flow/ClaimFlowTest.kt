@@ -12,6 +12,7 @@ import com.qyl.accountgrabber.model.LoadResult
 import com.qyl.accountgrabber.model.LogEntry
 import com.qyl.accountgrabber.model.LogLevel
 import com.qyl.accountgrabber.model.LogRepository
+import com.qyl.accountgrabber.model.ManualAddAccountResult
 import com.qyl.accountgrabber.model.OcrMode
 import com.qyl.accountgrabber.model.PageGateway
 import com.qyl.accountgrabber.model.PageNode
@@ -161,6 +162,10 @@ class ClaimFlowTest {
         ): List<AccountInfo> = emptyList()
         override suspend fun countAccounts(groupId: Long?, status: AccountStatus?): Int = 0
         override suspend fun listForExport(groupIds: List<Long>?): List<AccountInfo> = emptyList()
+        override suspend fun insertManualAccount(
+            groupId: Long, username: String, password: String, createdAt: Long,
+        ): ManualAddAccountResult = ManualAddAccountResult.Rejected("测试假实现不支持手动添加")
+        override suspend fun deleteAccount(accountId: Long): Boolean = false
     }
 
     private class FakeLogRepo : LogRepository {

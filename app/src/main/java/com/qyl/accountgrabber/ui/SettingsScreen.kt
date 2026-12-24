@@ -123,7 +123,6 @@ fun SettingsScreen(vm: AppViewModel) {
             )
             IntField("每组领取数量 N", draft.groupSize) { draft = draft.copy(groupSize = it) }
             IntField("并发槽位数（上限 6）", draft.concurrency) { draft = draft.copy(concurrency = it) }
-            IntField("成功后下一轮延迟（秒，默认 0）", draft.successDelaySec) { draft = draft.copy(successDelaySec = it) }
             IntField("异常/未分发退避初始值（秒，默认 210）", draft.intervalInitSec) { draft = draft.copy(intervalInitSec = it) }
             IntField("未分发时每次减少（秒，默认 30）", draft.intervalStepSec) { draft = draft.copy(intervalStepSec = it) }
             IntField("异常/未分发最短等待（秒，默认 60）", draft.intervalMinSec) { draft = draft.copy(intervalMinSec = it) }
@@ -180,12 +179,12 @@ fun SettingsScreen(vm: AppViewModel) {
             }
         }
 
-        // ---------------- 领取流程（V1.02） ----------------
-        SectionCard("领取流程（V1.013 退出清 isGuest、成功默认不等待）") {
+        // ---------------- 领取流程（V1.014 成功后立即下一轮、账号手动管理） ----------------
+        SectionCard("领取流程（V1.014 成功后立即下一轮，无等待）") {
             Text(
                 "自动登录弹窗（默认）：到点打开网站后，在当前落地页完整等待注册成功弹窗（只认真实账号+初始密码值，无账号公告框不算分发；等待窗口内不点「我的」、不跳转、不重载）" +
                     " → 出现弹窗则提取账密 → 点右上角图标小叉关闭（OCR 兜底）→ 回到漫画首页后点底部「我的」→ 在我的页等待稳定并核对登录态（只认「退出登录」强标志） → 系统设置 → 密码修改 → 只填两个密码框（小组密码）→ 确认修改 → 捕获「修改成功」后立即保存成功账号 → 我的页定位退出登录按钮并滚动到视口内（兼容内层滚动容器）→ 退出登录 → 退出成功后清理 localStorage.isGuest 与 sessionStorage.announcement:home（清理失败只记清理告警，由调度器清槽位会话兜底，账号仍成功）" +
-                    " → 直接关闭当前页面（不刷新），按成功后下一轮延迟（默认 0 秒）新建页面进入下一轮；未分发（含只有公告框）关闭页面后按异常退避等待 3 分钟，之后每次减少 30 秒，最低 1 分钟。",
+                    " → 关闭当前页面后立即新建页面进入下一轮（正常成功不等待、无倒计时）；仅在异常/未分发时按独立退避兜底（初始 3 分钟、每次减少 30 秒、最低 1 分钟，不属于正常成功流程）。",
                 style = MaterialTheme.typography.bodySmall,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
