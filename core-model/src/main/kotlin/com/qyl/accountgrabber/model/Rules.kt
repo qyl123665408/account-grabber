@@ -58,7 +58,8 @@ data class ClaimChangePasswordRules(
 
 @Serializable
 data class ClaimAutoLoginRules(
-    val loggedInMarkers: List<String> = listOf("退出登录", "系统设置"),
+    /** V1.09：只认「退出登录」这类强标志；「系统设置」「任务中心」在未登录我的页也会出现，不能作为已登录依据 */
+    val loggedInMarkers: List<String> = listOf("退出登录"),
     val loggedOutMarkers: List<String> = listOf("请登录", "密码：请登录", "密码登录", "账号登录"),
 )
 

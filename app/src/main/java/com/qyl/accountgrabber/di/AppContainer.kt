@@ -91,6 +91,8 @@ class AppContainer(val app: Application) {
                 )
             },
             time = time,
+            versionName = versionInfo.versionName,
+            versionCode = versionInfo.versionCode,
         )
     }
 

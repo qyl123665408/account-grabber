@@ -18,6 +18,9 @@ data class ClaimContext(
     val attemptId: String,
     val config: AppConfig,
     val rules: Rules,
+    /** 失败卡片/证据里的 APK 版本，用于排除设备仍运行旧包（V1.09） */
+    val versionName: String = "",
+    val versionCode: Long = 0,
     /** 状态变化回调（任务状态/当前步骤） */
     val onState: (TaskState, String) -> Unit = { _, _ -> },
 )

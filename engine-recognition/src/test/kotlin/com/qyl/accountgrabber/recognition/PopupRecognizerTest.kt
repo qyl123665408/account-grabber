@@ -244,7 +244,16 @@ class PopupRecognizerTest {
             ),
             pageText = "任务中心 首页 我的",
         )
-        assertFalse("只有任务中心、没有退出登录/系统设置，不能判定已登录", PopupRecognizer.isAutoLoggedIn(loggedOutTaskOnly, Rules()))
+        assertFalse("只有任务中心、没有退出登录，不能判定已登录", PopupRecognizer.isAutoLoggedIn(loggedOutTaskOnly, Rules()))
+        val settingsOnly = snap(
+            listOf(
+                node(1, text = "任务中心", x = 40f, y = 300f),
+                node(2, text = "系统设置 ›", tag = "a", clickable = true, x = 0f, y = 400f, w = 1080f, h = 56f),
+                node(3, text = "我的", tag = "a", clickable = true, inBar = true, x = 900f, y = 1850f, w = 180f, h = 56f),
+            ),
+            pageText = "任务中心 系统设置 绑定手机 常见问题 加入代理 首页 我的",
+        )
+        assertFalse("未登录我的页也显示系统设置/任务中心，没有退出登录不能判定已登录", PopupRecognizer.isAutoLoggedIn(settingsOnly, Rules()))
         val withPwd = snap(
             loggedIn.nodes + node(4, tag = "input", type = "password", editable = true, x = 80f, y = 500f, w = 900f, h = 50f),
             pageText = loggedIn.pageText,

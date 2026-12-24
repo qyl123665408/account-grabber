@@ -44,6 +44,8 @@ class ClaimFlowTest {
 
     private class FakeGateway(initial: PageSnapshot) : PageGateway {
         var snapshot: PageSnapshot = initial
+        /** 可选动态快照（延迟弹窗/我的页首帧抖动等时序用例） */
+        var snapshotProvider: (() -> PageSnapshot)? = null
         var loadOk = true
         val loaded = mutableListOf<String>()
         val tapped = mutableListOf<Int>()
@@ -66,7 +68,7 @@ class ClaimFlowTest {
             onLoad()
             return LoadResult(ok = loadOk, finalUrl = url, error = if (loadOk) null else "load failed")
         }
-        override suspend fun snapshot(): PageSnapshot = snapshot
+        override suspend fun snapshot(): PageSnapshot = snapshotProvider?.invoke() ?: snapshot
         override suspend fun waitForText(keywords: List<String>, timeoutMs: Long): WaitResult = WaitResult(matched = false)
         override suspend fun tapNode(nodeId: Int, fallbackClick: Boolean): TapResult {
             if (!fallbackClick) {
@@ -199,6 +201,8 @@ class ClaimFlowTest {
                 attemptId = "att-001",
                 config = cfg,
                 rules = rules,
+                versionName = "1.0.9",
+                versionCode = 10,
             )
             return runBlocking { flow.run(ctx) }
         }
@@ -643,6 +647,19 @@ class ClaimFlowTest {
         assertTrue(logSteps.contains("CLAIM_OPEN_MINE"))
         assertTrue(logSteps.contains("CLAIM_AUTO_LOGIN_CHECK"))
         assertTrue(h.logs.entries.none { it.step == "AWAIT_DISTRIBUTION" && it.message.contains("AUTO_LOGIN_NOT_DETECTED") })
+        assertTrue("首次看到请登录不应立刻判死，日志应记录继续等待稳定",
+            h.logs.entries.any { it.step == "CLAIM_AUTO_LOGIN_CHECK" && it.message.contains("继续等待页面稳定") })
+        val failed = h.repo.failed.single()
+        assertTrue("失败卡片应带 APK 版本，实际=${failed.lastError}",
+            failed.lastError?.contains("ver=1.0.9(10)") == true)
+        assertTrue("失败证据应记录版本与弹窗等待窗口，实际=${h.logs.entries.map { it.detailJson }}",
+            h.logs.entries.any { e ->
+                e.detailJson?.contains("versionName=1.0.9") == true &&
+                    e.detailJson?.contains("versionCode=10") == true &&
+                    e.detailJson?.contains("lastLoadAt=") == true &&
+                    e.detailJson?.contains("popupWindowStart=") == true &&
+                    e.detailJson?.contains("popupWindowEnd=") == true
+            })
     }
 
     @Test
@@ -674,52 +691,95 @@ class ClaimFlowTest {
     }
 
     @Test
-    fun `residual logged in state without popup enters mine checks logs out reloads and then claims new account`() {
-        // V1.03：首页/漫画页没有登录标志，残留登录态必须先点底部「我的」进入我的页再判断
-        val h = Harness(comicHomeSnap())
+    fun `logged out home with bottom nav times out as NO_DISTRIBUTION without clicking mine or reloading`() {
+        // V1.09：未登录首页 + 底部首页/我的（我的可点击）属于正常未分发；完整等待窗口内不得点我的、不得重载
+        val h = Harness(comicHomeSnap(), config = testConfig(popupTimeoutMs = 2000))
+        h.gateway.onLoad = { h.gateway.snapshot = comicHomeSnap() }
+        val out = h.run()
+        assertEquals(ClaimResult.NO_DISTRIBUTION, out.result)
+        assertEquals(FailureType.NO_DISTRIBUTION, out.failureType)
+        assertEquals("AWAIT_DISTRIBUTION", out.failureStep)
+        assertEquals("单次冷却只打开一次网站", 1, h.gateway.loaded.size)
+        assertTrue("等待窗口内不能点底部「我的」或任何节点，实际点击=${h.gateway.tapped}", h.gateway.tapped.isEmpty())
+        assertTrue(h.gateway.typed.isEmpty())
+        assertTrue(h.repo.success.isEmpty())
+        assertTrue("未分发不写 failed 账号", h.repo.failed.isEmpty())
+        val logSteps = h.logs.entries.map { it.step }
+        assertTrue(logSteps.contains("CLAIM_WAIT_POPUP"))
+        assertFalse("正常等弹窗路径不应进入我的页", logSteps.contains("CLAIM_OPEN_MINE"))
+        assertTrue("不应产生 AUTO_LOGIN_NOT_DETECTED", h.logs.entries.none { it.message.contains("AUTO_LOGIN_NOT_DETECTED") })
+    }
+
+    @Test
+    fun `delayed popup arriving after two point three seconds is captured in full wait window without clicking mine`() {
+        // V1.09：弹窗延迟 2.3 秒出现（超过旧版 1.5s 观察窗），完整等待窗口内必须原地等待并捕获
+        val h = Harness(comicHomeSnap(), config = testConfig(popupTimeoutMs = 4000))
         wirePopupSite(h)
-        var loadCount = 0
         val gw = h.gateway
+        var loadedAt = 0L
+        var delivering = true
+        var firstTapAt = -1L
+        var firstTapId = -1
         gw.onLoad = {
-            loadCount++
-            gw.snapshot = if (loadCount == 1) {
-                // 首次打开：漫画首页 + 上次失败残留的旧账号登录态（页面本身无登录标志），无弹窗
-                comicHomeSnap()
-            } else {
-                // 退出后重新打开：收到新的注册成功弹窗
-                popupSnap()
-            }
+            loadedAt = h.time.t
+            delivering = true
+            gw.snapshot = comicHomeSnap()
         }
-        var page = "comicHome"
+        gw.snapshotProvider = {
+            if (delivering && h.time.t - loadedAt >= 2300L) popupSnap() else gw.snapshot
+        }
+        val baseOnTap = gw.onTap
         gw.onTap = { id ->
-            when (id) {
-                201 -> { gw.snapshot = myTopSnap(); page = "meTop" }
-                10 -> { gw.snapshot = comicHomeSnap(); page = "afterClose" }
-                101 -> { gw.snapshot = settingsSnap(); page = "settings" }
-                30 -> { gw.snapshot = changeSnap(false); page = "change" }
-                60 -> { gw.snapshot = changeSnap(true); page = "changeToast" }
-                104 -> { gw.snapshot = loggedOutSnap(); page = "loggedOut" }
+            if (firstTapAt < 0) {
+                firstTapAt = h.time.t
+                firstTapId = id
             }
-        }
-        gw.onScroll = {
-            if (page == "meTop") {
-                gw.snapshot = myScrolledSnap()
-                page = "meScrolled"
-            }
-        }
-        gw.onBack = {
-            when (page) {
-                "change", "changeToast" -> { gw.snapshot = settingsSnap(); page = "settings" }
-                "settings" -> { gw.snapshot = myTopSnap(); page = "meTop" }
-            }
+            if (id == 10) delivering = false
+            baseOnTap(id)
         }
         val out = h.run()
         assertEquals("type=${out.failureType} step=${out.failureStep} msg=${out.errorMessage}", ClaimResult.SUCCESS, out.result)
         assertEquals("QMJU872", out.account)
-        assertTrue("残留登录态应先退出再重新加载站点", loadCount >= 2)
-        assertTrue("首页无登录标志时应先点底部「我的」确认残留登录态", gw.tapped.contains(201))
-        assertTrue("退出残留旧登录态应使用页面级退出登录", gw.tapped.contains(104))
-        assertTrue(h.logs.entries.any { it.step == "PREPARE" && it.message.contains("进入我的页核对残留登录态") })
+        assertEquals("延迟弹窗必须由一次打开完成，不得原地重载", 1, gw.loaded.size)
+        assertEquals("窗口内第一次点击必须是弹窗关闭图标，不能先点「我的」", 10, firstTapId)
+        assertTrue("延迟 2.3 秒出弹窗时，第一次点击不应早于 2.3 秒；loadedAt=$loadedAt firstTapAt=$firstTapAt",
+            firstTapAt >= loadedAt + 2300L)
+        assertTrue("关闭弹窗后才允许点底部「我的」", gw.tapped.contains(201))
+        assertEquals(1, h.repo.success.size)
+    }
+
+    @Test
+    fun `mine page first snapshot shows login prompt then becomes logged in and succeeds`() {
+        // V1.09：点「我的」首帧可能是未登录骨架/请登录占位，随后才渲染已登录；不能首帧判 AUTO_LOGIN_NOT_DETECTED
+        val h = Harness(loginPageSnap())
+        wirePopupSite(h, onMineTab = { loggedOutSnap() })
+        val gw = h.gateway
+        var mineTapAt = -1L
+        var wobble = false
+        val baseOnTap = gw.onTap
+        gw.onTap = { id ->
+            baseOnTap(id)
+            if (id == 201) {
+                mineTapAt = h.time.t
+                wobble = true
+                gw.snapshot = loggedOutSnap()
+            }
+        }
+        gw.snapshotProvider = {
+            if (wobble && h.time.t - mineTapAt >= 600L) {
+                wobble = false
+                gw.snapshot = myTopSnap()
+            }
+            gw.snapshot
+        }
+        val out = h.run()
+        assertEquals("type=${out.failureType} step=${out.failureStep} msg=${out.errorMessage}", ClaimResult.SUCCESS, out.result)
+        assertEquals("QMJU872", out.account)
+        assertTrue("首帧请登录后恢复已登录，应继续点击系统设置", gw.tapped.contains(101))
+        assertTrue("应记录继续等待我的页稳定",
+            h.logs.entries.any { it.step == "CLAIM_AUTO_LOGIN_CHECK" && it.message.contains("继续等待页面稳定") })
+        assertTrue("首帧抖动不应产生 AUTO_LOGIN_NOT_DETECTED",
+            h.logs.entries.none { it.message.contains("AUTO_LOGIN_NOT_DETECTED") })
         assertEquals(1, h.repo.success.size)
     }
 }

@@ -67,6 +67,8 @@ class Scheduler(
     private val rulesProvider: () -> Rules,
     private val flowFactory: (PageGateway) -> ClaimFlow,
     private val time: TimeSource = SystemTimeSource,
+    private val versionName: String = "",
+    private val versionCode: Long = 0,
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val _snapshot = MutableStateFlow(SchedulerSnapshot(serverTime = time.now()))
@@ -421,94 +423,92 @@ class Scheduler(
                 attemptId = attemptId,
                 config = cfg,
                 rules = rules,
+                versionName = versionName,
+                versionCode = versionCode,
                 onState = { state, step ->
                     registry.updateInMemory(slot) { cur -> cur.copy(state = state, lastStep = step, updatedAt = time.now()) }
                 },
             )
             val outcome = flow.run(ctx)
-            val endNow = time.now()
-            if (outcome.result == ClaimResult.SUCCESS) {
-                val (interval, nextAt) = backoff.onSuccess(cfg, endNow)
-                // 改密并退出登录成功：刷新页面 → 关闭页面（保留 Profile/Cookie）→ 等待 210 秒后再打开检查分发
-                if (cfg.clearSlotOnTaskEnd) {
-                    try {
-                        gateway.clearSession()
-                    } catch (_: Throwable) {
-                    }
+            // V1.09：统一定序——退出成功/失败先关闭页面（或按配置清会话），等待时间从清理完成时刻起算
+            val settlement = AttemptSettlementPolicy.settle(
+                outcome = outcome,
+                cfg = cfg,
+                taskIntervalSec = task.intervalSec,
+                clearSession = { gateway.clearSession() },
+                closePage = { gateway.closePage() },
+                now = { time.now() },
+                backoff = backoff,
+            )
+            val settledAt = settlement.settledAt
+            val interval = settlement.intervalSec
+            val nextAt = settlement.nextRunAt
+            if (settlement.success) {
+                val afterAction = if (cfg.clearSlotOnTaskEnd) {
+                    "清理槽位会话=${if (settlement.sessionCleared) "成功" else "失败"}"
                 } else {
-                    val refreshed = try {
-                        gateway.refresh()
-                    } catch (_: Throwable) {
-                        false
-                    }
-                    val closed = try {
-                        gateway.closePage()
-                    } catch (_: Throwable) {
-                        false
-                    }
-                    try {
-                        trace.log(
-                            LogLevel.INFO, "SCHEDULER",
-                            "领取成功：退出登录后刷新页面=${if (refreshed) "成功" else "跳过/失败"}，已关闭槽位页面；等待 ${interval} 秒后重新打开网站检查分发",
-                            groupId = group.id, taskId = task.id, attemptId = attemptId, slot = slot,
-                        )
-                    } catch (_: Throwable) {
-                    }
-                    if (!closed) {
-                        try {
-                            trace.log(LogLevel.WARN, "SCHEDULER", "槽位页面关闭指令未确认（可能原本已关闭）；等待 ${interval} 秒后重新打开", groupId = group.id, taskId = task.id, attemptId = attemptId, slot = slot)
-                        } catch (_: Throwable) {
-                        }
-                    }
+                    "关闭槽位页面（不刷新）=${if (settlement.pageClosed) "成功" else "未确认"}"
+                }
+                try {
+                    trace.log(
+                        LogLevel.INFO, "SCHEDULER",
+                        "领取成功：退出登录后已$afterAction；closedAt=$settledAt，等待 ${interval} 秒后重新打开网站检查分发（nextRunAt=$nextAt）",
+                        groupId = group.id, taskId = task.id, attemptId = attemptId, slot = slot,
+                    )
+                } catch (_: Throwable) {
                 }
                 registry.updateInMemory(slot) {
                     it.copy(
                         state = TaskState.WAITING, intervalSec = interval, nextRunAt = nextAt,
-                        lastResult = "success", lastResultAt = endNow, lastStep = "SAVE_SUCCESS", updatedAt = endNow,
+                        lastResult = "success", lastResultAt = settledAt, lastStep = "SAVE_SUCCESS", updatedAt = settledAt,
                     )
                 }
                 registry.persist(slot)
                 if (outcome.groupCompleted) enterStagnated(group)
             } else {
                 val type = outcome.failureType ?: FailureType.UNKNOWN
-                val (interval, nextAt) = backoff.onFailure(task.intervalSec, type, cfg, endNow)
-                // 未分发 / 其他失败：等待期间关闭页面（失败需清会话时走 clearSession，否则仅关闭页面保留 Profile）
-                if (outcome.needSessionReset) {
+                if (settlement.needSessionReset) {
                     try {
-                        gateway.clearSession()
+                        trace.log(
+                            LogLevel.WARN, "SESSION",
+                            "槽位 $slot 流程中途失败可能残留登录态：清理槽位会话=${if (settlement.sessionCleared) "成功" else "失败"}；closedAt=$settledAt，等待 ${interval} 秒后重新打开（nextRunAt=$nextAt）",
+                            groupId = group.id, taskId = task.id, attemptId = attemptId, slot = slot,
+                        )
                     } catch (_: Throwable) {
                     }
+                } else if (settlement.isNoDistribution) {
                     try {
-                        trace.log(LogLevel.WARN, "SESSION", "槽位 $slot 流程中途失败可能残留登录态：已清空会话并重建该槽位 WebView", groupId = group.id, taskId = task.id, attemptId = attemptId, slot = slot)
+                        trace.log(
+                            LogLevel.INFO, "SCHEDULER",
+                            "未分发：已关闭槽位页面${if (settlement.pageClosed) "" else "（关闭指令未确认）"}；closedAt=$settledAt，等待 ${interval} 秒后重新打开网站检查分发（nextRunAt=$nextAt）",
+                            groupId = group.id, taskId = task.id, attemptId = attemptId, slot = slot,
+                        )
+                    } catch (_: Throwable) {
+                    }
+                } else if (settlement.pageClosed) {
+                    try {
+                        trace.log(
+                            LogLevel.INFO, "SCHEDULER",
+                            "流程失败（$type）：已关闭槽位页面；closedAt=$settledAt，等待 ${interval} 秒后重新打开（nextRunAt=$nextAt）",
+                            groupId = group.id, taskId = task.id, attemptId = attemptId, slot = slot,
+                        )
                     } catch (_: Throwable) {
                     }
                 } else {
-                    val closed = try {
-                        gateway.closePage()
+                    try {
+                        trace.log(
+                            LogLevel.WARN, "SCHEDULER",
+                            "流程失败后关闭槽位页面指令未确认；closedAt=$settledAt，等待 ${interval} 秒后重新打开（nextRunAt=$nextAt）",
+                            groupId = group.id, taskId = task.id, attemptId = attemptId, slot = slot,
+                        )
                     } catch (_: Throwable) {
-                        false
-                    }
-                    if (outcome.result == ClaimResult.NO_DISTRIBUTION) {
-                        try {
-                            trace.log(
-                                LogLevel.INFO, "SCHEDULER",
-                                "未分发：已关闭槽位页面${if (closed) "" else "（关闭指令未确认）"}；等待 ${interval} 秒后重新打开网站检查分发",
-                                groupId = group.id, taskId = task.id, attemptId = attemptId, slot = slot,
-                            )
-                        } catch (_: Throwable) {
-                        }
-                    } else if (!closed) {
-                        try {
-                            trace.log(LogLevel.WARN, "SCHEDULER", "流程失败后关闭槽位页面指令未确认；等待 ${interval} 秒后重新打开", groupId = group.id, taskId = task.id, attemptId = attemptId, slot = slot)
-                        } catch (_: Throwable) {
-                        }
                     }
                 }
                 registry.updateInMemory(slot) {
                     it.copy(
                         state = TaskState.WAITING, intervalSec = interval, nextRunAt = nextAt,
-                        lastResult = FailureClassifier.resultLabel(outcome), lastResultAt = endNow,
-                        lastStep = outcome.failureStep, updatedAt = endNow,
+                        lastResult = FailureClassifier.resultLabel(outcome), lastResultAt = settledAt,
+                        lastStep = outcome.failureStep, updatedAt = settledAt,
                     )
                 }
                 registry.persist(slot)

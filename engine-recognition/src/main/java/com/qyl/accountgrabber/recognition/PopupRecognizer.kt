@@ -241,7 +241,7 @@ object PopupRecognizer {
         append(snap.nodes.filter { it.visible && !it.editable }.joinToString(" ") { it.text })
     }
 
-    /** 自动登录态判定（计划书 1.03）：仅在「我的」页调用；有退出登录/系统设置等已登录标志，无未登录提示、无登录密码框 */
+    /** 自动登录态判定（计划书 1.03/1.09）：仅在「我的」页调用；默认只认「退出登录」强标志，无未登录提示、无登录密码框 */
     fun isAutoLoggedIn(snap: PageSnapshot, rules: Rules): Boolean {
         val pwdInputs = passwordInputs(snap)
         if (pwdInputs.isNotEmpty()) return false

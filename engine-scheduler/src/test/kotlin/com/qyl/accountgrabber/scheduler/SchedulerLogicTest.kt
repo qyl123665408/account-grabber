@@ -1,8 +1,11 @@
 package com.qyl.accountgrabber.scheduler
 
+import com.qyl.accountgrabber.flow.ClaimOutcome
+import com.qyl.accountgrabber.flow.ClaimResult
 import com.qyl.accountgrabber.model.AppConfig
 import com.qyl.accountgrabber.model.FailureType
 import com.qyl.accountgrabber.model.GroupInfo
+import kotlinx.coroutines.runBlocking
 import com.qyl.accountgrabber.model.IsolationBackend
 import com.qyl.accountgrabber.model.RunMode
 import org.junit.Assert.assertEquals
@@ -56,10 +59,96 @@ class SchedulerLogicTest {
     }
 
     @Test
+    fun cooldownStartsAfterPageCloseCompletionAndResetsOnSuccess() {
+        // V1.09：等待时间以 closePage 完成时刻为起点；成功后 210，未分发 180→150→…→60，不提前重开
+        val b = BackoffPolicy()
+        val closedAt = 123_456L
+        val success = b.onSuccess(cfg, closedAt)
+        assertEquals(210 to (closedAt + 210_000L), success)
+        var interval = 210
+        val expected = listOf(180, 150, 120, 90, 60, 60)
+        for (sec in expected) {
+            val (next, nextAt) = b.onFailure(interval, FailureType.NO_DISTRIBUTION, cfg, closedAt)
+            assertEquals(sec, next)
+            assertEquals("等待应从关页完成时刻起算，而不是关闭前", closedAt + sec * 1000L, nextAt)
+            interval = next
+        }
+    }
+
+    @Test
     fun backoff_initial_respectsFirstRunImmediately() {
         val b = BackoffPolicy()
         assertEquals(210 to 5000L, b.initial(cfg, 5000L))
         assertEquals(210 to (5000L + 210_000L), b.initial(cfg.copy(firstRunImmediately = false), 5000L))
+    }
+
+    @Test
+    fun settle_successClosesPageWithoutRefreshAndStartsWaitAfterClose() = runBlocking {
+        var clock = 10_000L
+        val events = mutableListOf<String>()
+        val out = ClaimOutcome(attemptId = "a1", result = ClaimResult.SUCCESS)
+        val s = AttemptSettlementPolicy.settle(
+            outcome = out,
+            cfg = cfg,
+            taskIntervalSec = 210,
+            clearSession = { events += "clear"; true },
+            closePage = { events += "close"; clock += 3500; true },
+            now = { clock },
+        )
+        assertEquals("成功退出后只关页，不刷新/不清会话", listOf("close"), events)
+        assertTrue(s.success)
+        assertEquals(13_500L, s.settledAt)
+        assertEquals(210, s.intervalSec)
+        assertEquals(13_500L + 210_000L, s.nextRunAt)
+    }
+
+    @Test
+    fun settle_noDistributionClosesOnlyAndShortensCooldownFromCloseCompletion() = runBlocking {
+        var clock = 20_000L
+        val events = mutableListOf<String>()
+        val out = ClaimOutcome(
+            attemptId = "a2", result = ClaimResult.NO_DISTRIBUTION,
+            failureType = FailureType.NO_DISTRIBUTION, failureStep = "AWAIT_DISTRIBUTION",
+        )
+        val s = AttemptSettlementPolicy.settle(
+            outcome = out,
+            cfg = cfg,
+            taskIntervalSec = 210,
+            clearSession = { events += "clear"; true },
+            closePage = { events += "close"; clock += 1200; true },
+            now = { clock },
+        )
+        assertEquals("未分发只关页，绝不清会话", listOf("close"), events)
+        assertTrue(s.isNoDistribution)
+        assertFalse(s.needSessionReset)
+        assertTrue(s.pageClosed)
+        assertEquals(21_200L, s.settledAt)
+        assertEquals(180, s.intervalSec)
+        assertEquals(21_200L + 180_000L, s.nextRunAt)
+    }
+
+    @Test
+    fun settle_failureNeedingResetClearsSessionInsteadOfClosing() = runBlocking {
+        var clock = 30_000L
+        val events = mutableListOf<String>()
+        val out = ClaimOutcome(
+            attemptId = "a3", result = ClaimResult.FAILED,
+            failureType = FailureType.LOGOUT_FAILED, failureStep = "LOGOUT", needSessionReset = true,
+        )
+        val s = AttemptSettlementPolicy.settle(
+            outcome = out,
+            cfg = cfg,
+            taskIntervalSec = 210,
+            clearSession = { events += "clear"; true },
+            closePage = { events += "close"; true },
+            now = { clock },
+        )
+        assertEquals(listOf("clear"), events)
+        assertTrue(s.needSessionReset)
+        assertTrue(s.sessionCleared)
+        assertFalse(s.pageClosed)
+        assertEquals(210, s.intervalSec)
+        assertEquals(30_000L + 210_000L, s.nextRunAt)
     }
 
     @Test
