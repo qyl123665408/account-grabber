@@ -301,6 +301,14 @@ class WebPage(
         return true
     }
 
+    /** 用原生 scrollIntoView 把指定节点滚到视口中央（直接定位“退出登录”按钮） */
+    suspend fun scrollNodeIntoView(nodeId: Int): Boolean {
+        val res = evaluateJsString(DomScripts.buildScrollNodeIntoViewScript(nodeId), 3000) ?: return false
+        if (!res.startsWith("{")) return false
+        delay(400)
+        return true
+    }
+
     /** 同站历史回退一次 */
     suspend fun goBack(): Boolean {
         val ok = withContext(Dispatchers.Main.immediate) {

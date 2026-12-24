@@ -33,8 +33,11 @@ class AuthFlowTest {
         val softCalls = mutableListOf<String>()
         var onTap: (Int) -> Unit = {}
         var scrollSupported = false
+        var scrollNodeSupported = false
+        val scrollNodeCalls = mutableListOf<Int>()
         var backSupported = false
         var onScroll: () -> Unit = {}
+        var onScrollNode: (Int) -> Unit = {}
         var onBack: () -> Unit = {}
 
         override suspend fun ping(): WorkerCapabilities = WorkerCapabilities()
@@ -58,6 +61,12 @@ class AuthFlowTest {
             softCalls += "scrollToBottom"
             onScroll()
             return scrollSupported
+        }
+        override suspend fun scrollNodeIntoView(nodeId: Int): Boolean {
+            softCalls += "scrollNodeIntoView:$nodeId"
+            scrollNodeCalls += nodeId
+            onScrollNode(nodeId)
+            return scrollNodeSupported
         }
         override suspend fun goBack(): Boolean {
             softCalls += "goBack"
@@ -508,6 +517,36 @@ class AuthFlowTest {
         val ok = kotlinx.coroutines.runBlocking { flow.logoutForClaim(timeoutMs = 12000, normalizeBeforeLogout = true) }
         assertTrue("第一轮滚动未加载出退出入口时应在第二轮继续滚动并成功", ok)
         assertEquals(2, scrollCount)
+        assertEquals(listOf(22), gw.tapped)
+    }
+
+    @Test
+    fun `logoutForClaim scrolls offscreen logout node directly into view instead of guessing scroll container`() {
+        // V1.05 回归：真实站点可能多层嵌套滚动/固定底栏，盲滚容器不一定生效；
+        // 先从 DOM 里找到“退出登录”节点并原生 scrollIntoView，再点它。
+        val time = FakeTime()
+        val meTop = mePageWithOffscreenLogout()
+        val meScrolled = meTop.copy(
+            nodes = meTop.nodes.map {
+                if (it.id == 22) it.copy(inViewport = true, rect = it.rect.copy(y = 900f)) else it
+            },
+        )
+        val loggedOut = snap(
+            listOf(
+                node(80, text = "请登录", x = 40f, y = 120f),
+                node(23, text = "我的", tag = "a", clickable = true, x = 900f, y = 1860f, w = 180f, h = 56f, inBar = true),
+            ),
+            pageText = "请登录 密码：请登录 我的",
+        ).copy(finalUrl = "https://demo.example/loggedout")
+        val gw = FakeGateway(meTop)
+        gw.scrollNodeSupported = true
+        gw.onScrollNode = { id -> if (id == 22) gw.snapshot = meScrolled }
+        gw.onTap = { id -> if (id == 22) gw.snapshot = loggedOut }
+        val flow = newFlow(gw, time)
+        val ok = kotlinx.coroutines.runBlocking { flow.logoutForClaim(timeoutMs = 9000, normalizeBeforeLogout = true) }
+        assertTrue("直接滚入退出按钮视口后应成功退出", ok)
+        assertEquals(listOf(22), gw.scrollNodeCalls)
+        assertFalse("直接滚入视口成功时不应再盲滚到底部", gw.softCalls.contains("scrollToBottom"))
         assertEquals(listOf(22), gw.tapped)
     }
 

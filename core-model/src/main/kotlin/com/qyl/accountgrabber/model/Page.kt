@@ -116,6 +116,9 @@ interface PageGateway {
     /** 滚动到页面底部（我的页懒加载退出入口用）；默认假实现返回 false */
     suspend fun scrollToBottom(): Boolean = false
 
+    /** 把指定快照节点滚入视口中央（直接定位“退出登录”按钮用）；默认假实现返回 false */
+    suspend fun scrollNodeIntoView(nodeId: Int): Boolean = false
+
     /** 同站历史回退一次（二级页找不到入口时）；默认不支持 */
     suspend fun goBack(): Boolean = false
 

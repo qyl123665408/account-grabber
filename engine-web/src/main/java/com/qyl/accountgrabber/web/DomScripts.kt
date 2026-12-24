@@ -36,6 +36,34 @@ object DomScripts {
         return tag === 'uni-scroll-view' || cls.indexOf('scroll-view') >= 0 || cls.indexOf('page-scroll') >= 0;
       } catch (e) { return false; }
     }
+    // 整页骨架容器（uni-app 页面根节点 / body / #app）：即使 position 是 fixed/absolute 也不是弹层
+    function isPageRoot(el){
+      try {
+        if (!el || el.nodeType !== 1) return false;
+        var tag = String(el.tagName || '').toLowerCase();
+        var id = String(el.id || '').toLowerCase();
+        if (tag === 'html' || tag === 'body' || tag === 'uni-app' || tag === 'uni-page' ||
+            tag === 'uni-page-wrapper' || tag === 'uni-page-body' || tag === 'uni-tabbar') return true;
+        if (id === 'app' || id === 'root' || id === 'app-root' || id === 'main') return true;
+        if (el.querySelector && el.querySelector('uni-tabbar, uni-page-body, .uni-page-wrapper')) return true;
+        return false;
+      } catch (e) { return false; }
+    }
+    // 只有高层级或带半透明遮罩的大面积 fixed/absolute 容器才按弹层兜底；普通页面 wrapper 的 z-index 很低/为 auto
+    function hasModalLayer(cs){
+      try {
+        if (!cs) return false;
+        var z = parseInt(cs.zIndex, 10);
+        if (!isNaN(z) && z >= 50) return true;
+        var bg = String(cs.backgroundColor || '');
+        var m = bg.match(/rgba?\([^)]*,\s*([0-9.]+)\s*\)/);
+        if (m) {
+          var a = parseFloat(m[1]);
+          if (bg.indexOf('rgba') === 0 && a > 0.01 && a < 0.95) return true;
+        }
+      } catch (e) {}
+      return false;
+    }
     function inDialog(el){
       if (dialogCache.has(el)) return dialogCache.get(el);
       var cur = el, depth = 0, res = false;
@@ -59,7 +87,8 @@ object DomScripts {
         var p3 = cs3 ? cs3.position : '';
         if ((p3 === 'fixed' || p3 === 'absolute') && winW > 0 && winH > 0) {
           var r3 = cur.getBoundingClientRect();
-          if (r3.width >= winW * 0.45 && r3.height >= winH * 0.18 && !isPageScrollContainer(cur, cs3)) { res = true; break; }
+          if (r3.width >= winW * 0.45 && r3.height >= winH * 0.18 &&
+              !isPageScrollContainer(cur, cs3) && !isPageRoot(cur) && hasModalLayer(cs3)) { res = true; break; }
         }
         cur = cur.parentElement; depth++;
       }
@@ -131,16 +160,22 @@ object DomScripts {
       if (!styleVisible(el)) continue;
       var r = el.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) continue;
+      var cls = String(el.getAttribute('class') || '');
+      var role = String(el.getAttribute('role') || '').toLowerCase();
+      var allClickable = isSemanticClickable(tag, role, cls, cs, el);
       var rawText = '';
       for (var k = 0; k < el.childNodes.length; k++) {
         var ch = el.childNodes[k];
         if (ch.nodeType === 3) rawText += ch.nodeValue + ' ';
       }
       rawText = norm(rawText);
-      // 自定义按钮（uni-button / van-button / .btn 等）的文字常包在子元素里，直接文本节点为空：回读 innerText
-      if (!rawText && isSemanticClickable(tag, String(el.getAttribute('role') || '').toLowerCase(), String(el.getAttribute('class') || ''), cs, el)) {
-        var inner = norm(el.innerText || el.textContent || '');
-        if (inner && inner.length <= 40) rawText = inner;
+      // 自定义按钮（uni-button / van-button / .btn / .logout-* 等）的文字常包在子元素里，直接文本节点为空：回读 innerText
+      if (!rawText) {
+        var clickHint = allClickable || /(logout|quit|exit|signout|sign-out|log-out|log_out|btn|button)/i.test(cls + ' ' + tag);
+        if (clickHint) {
+          var inner = norm(el.innerText || el.textContent || '');
+          if (inner && inner.length <= 40) rawText = inner;
+        }
       }
       var editable = (tag === 'input' || tag === 'textarea' || tag === 'select');
       var inputValue = '';
@@ -162,9 +197,6 @@ object DomScripts {
           if (lb) label = norm(lb.innerText || lb.textContent);
         } catch (e2) {}
       }
-      var cls = String(el.getAttribute('class') || '');
-      var role = String(el.getAttribute('role') || '').toLowerCase();
-      var allClickable = isSemanticClickable(tag, role, cls, cs, el);
       var inDlg = inDialog(el);
       // 弹窗内的小尺寸图标元素（img/svg/i/span/div 等）：纯图标关闭按钮没有文字，也要进快照供坐标/位置判定
       var iconCandidate = inDlg && /^(img|svg|i|em|span|div|a|button)$/.test(tag) && r.width <= 160 && r.height <= 160;
@@ -182,7 +214,7 @@ object DomScripts {
         role: role,
         checked: el.checked === true,
         inDialog: inDlg,
-        clickable: isSemanticClickable(tag, role, cls, cs, el),
+        clickable: allClickable,
         clipped: inViewport ? isClipped(el, r) : false,
         obscured: (inViewport && (editable || rawText.length > 0 || label.length > 0)) ? isObscured(el, r) : false,
         inBar: inBar(el),
@@ -270,6 +302,25 @@ object DomScripts {
     val PAGE_TEXT = "(function(){ try { return String((document.body && document.body.innerText) || ''); } catch(e) { return ''; } })()"
 
     val READY_STATE = "String(document.readyState || '')"
+
+    /**
+     * 把指定快照节点用浏览器原生 scrollIntoView 滚到视口中央。
+     * 真实站点「我的」页可能是多层嵌套滚动容器，逐个猜 scrollTop 容易漏；直接对“退出登录”节点本身滚动最稳。
+     */
+    fun buildScrollNodeIntoViewScript(nodeId: Int): String = """
+(function(){
+  try {
+    var el = window.__agNodes ? window.__agNodes[$nodeId] : null;
+    if (!el) return JSON.stringify({ ok: false, error: 'STALE_NODE' });
+    try { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); }
+    catch (e0) {
+      try { el.scrollIntoView({ block: 'center', inline: 'center' }); }
+      catch (e) { try { el.scrollIntoView(true); } catch (e2) {} }
+    }
+    return JSON.stringify({ ok: true, y: el.getBoundingClientRect().top });
+  } catch (e) { return JSON.stringify({ ok: false, error: String(e) }); }
+})()
+""".trimIndent()
 
     /**
      * 把节点滚动到视口中央并返回视口坐标与缩放信息；tapNode 的触摸派发在 Worker 侧用真实 MotionEvent 完成。

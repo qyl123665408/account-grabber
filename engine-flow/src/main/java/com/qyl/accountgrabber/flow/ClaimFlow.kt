@@ -712,7 +712,7 @@ class ClaimFlow(
             )
             try {
                 st.auth.logoutForClaim(
-                    timeoutMs = ctx.config.stepTimeoutMs.coerceAtLeast(8000L),
+                    timeoutMs = ctx.config.stepTimeoutMs.coerceAtLeast(15000L),
                     normalizeBeforeLogout = ctx.config.claimNormalizeBeforeLogout,
                 )
             } catch (e: AuthException) {

@@ -318,22 +318,55 @@ object AuthRecognizer {
         val vh = viewportH(snap)
         data class S(val n: PageNode, val score: Int)
         val cands = snap.nodes.filter { n ->
-            if (!n.visible || !n.enabled || n.inDialog || n.editable || n.obscured) return@filter false
+            if (!n.visible || !n.enabled || n.editable || n.obscured) return@filter false
             val t = AuthTexts.compact(textOf(n))
             if (t.isEmpty() || t.length > 16) return@filter false
             if (t == "退出" || t == "注销") return@filter false
             if (AuthTexts.isForbidden(textOf(n))) return@filter false
-            words.any { w -> t == w || t.contains(w) }
+            if (!words.any { w -> t == w || t.contains(w) }) return@filter false
+            // 弹层内只接受可点击的精确退出按钮：既避免把弹层标题当按钮，也兼容整页被误判成弹层或确认弹层按钮
+            if (n.inDialog && !(isClickableLike(n) && words.any { w -> t == w })) return@filter false
+            true
         }.map { n ->
             var sc = 0
             if (n.inViewport) sc += 20 else sc -= 30
             if (n.rect.centerY > vh * 0.15f && n.rect.centerY < vh * 0.92f) sc += 10
             if (isClickableLike(n)) sc += 10
             if (n.inBar) sc -= 10
+            if (n.inDialog) sc -= 5
             S(n, sc)
         }.sortedWith(compareByDescending<S> { it.score }.thenByDescending { it.n.rect.y }.thenBy { it.n.id })
         val top = cands.firstOrNull() ?: return null
         return top.n.takeIf { top.score >= 20 }
+    }
+
+    /**
+     * 不限是否在视口内，找出最像页面级“退出登录”的节点（用于先 scrollIntoView 直接定位）。
+     * 仍然只接受退出白名单，绝不包含“更换帐号/切换账号”。
+     */
+    fun findLogoutTargetAnywhere(snap: PageSnapshot, rules: Rules): PageNode? {
+        val words = safeLogoutWords(rules).map { AuthTexts.compact(it) }
+        data class S(val n: PageNode, val exact: Boolean, val score: Int)
+        val cands = snap.nodes.mapNotNull { n ->
+            if (!n.visible || !n.enabled || n.editable || n.inBar) return@mapNotNull null
+            val t = AuthTexts.compact(textOf(n))
+            if (t.isEmpty() || t.length > 16) return@mapNotNull null
+            if (t == "退出" || t == "注销") return@mapNotNull null
+            if (AuthTexts.isForbidden(textOf(n))) return@mapNotNull null
+            val exact = words.any { it == t }
+            if (!exact && !words.any { t.contains(it) }) return@mapNotNull null
+            if (n.inDialog && !(isClickableLike(n) && exact)) return@mapNotNull null
+            var sc = 0
+            if (exact) sc += 25
+            if (isClickableLike(n)) sc += 15
+            if (n.inViewport) sc += 5
+            if (n.obscured) sc -= 3
+            S(n, exact, sc)
+        }.sortedWith(
+            compareByDescending<S> { it.exact }.thenByDescending { it.score }
+                .thenByDescending { it.n.rect.y }.thenBy { it.n.id }
+        )
+        return cands.firstOrNull()?.n
     }
 
     /** 分层导航候选：返回 kind（logout/switch/add/security/settings）或 NONE/AMBIGUOUS */

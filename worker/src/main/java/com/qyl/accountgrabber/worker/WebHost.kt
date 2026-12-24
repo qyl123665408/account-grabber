@@ -51,6 +51,11 @@ class WebHost(private val registry: WebSessionRegistry) {
                 val res = registry.page(req.slot).scrollToBottom()
                 ok(req, data = json.encodeToString(res))
             }
+            WorkerProtocol.T_SCROLL_NODE -> {
+                val p = json.decodeFromString(ScrollNodePayload.serializer(), req.payload)
+                val res = registry.page(req.slot).scrollNodeIntoView(p.nodeId)
+                ok(req, data = json.encodeToString(res))
+            }
             WorkerProtocol.T_GO_BACK -> {
                 val res = registry.page(req.slot).goBack()
                 ok(req, data = json.encodeToString(res))

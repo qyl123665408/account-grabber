@@ -216,6 +216,27 @@ class AuthRecognitionTest {
     }
 
     @Test
+    fun `page logout accepts clickable exact button inside misclassified dialog but rejects dialog title text`() {
+        // 整页被误判 inDialog 时，可点击的精确“退出登录”按钮仍然可以点；同文案标题（不可点击）不能当按钮
+        val title = node(1, text = "退出登录", inDialog = true, x = 100f, y = 500f)
+        val button = node(2, text = "退出登录", tag = "uni-button", clickable = true, inDialog = true, x = 80f, y = 1500f, w = 920f, h = 56f)
+        val pick = AuthRecognizer.findPageLogout(snap(listOf(title, button)), rules)
+        assertNotNull(pick)
+        assertEquals(2, pick!!.id)
+        assertNull(AuthRecognizer.findPageLogout(snap(listOf(title)), rules))
+    }
+
+    @Test
+    fun `logout target anywhere finds offscreen clickable logout and never picks switch account`() {
+        val switchCell = node(1, text = "更换帐号 ›", tag = "a", clickable = true, x = 0f, y = 300f, w = 1080f, h = 56f)
+        val offscreen = node(2, text = "退出登录", tag = "uni-button", clickable = true, x = 80f, y = 2300f, w = 920f, h = 56f, inViewport = false)
+        val pick = AuthRecognizer.findLogoutTargetAnywhere(snap(listOf(switchCell, offscreen)), rules)
+        assertNotNull(pick)
+        assertEquals(2, pick!!.id)
+        assertNull(AuthRecognizer.findLogoutTargetAnywhere(snap(listOf(switchCell)), rules))
+    }
+
+    @Test
     fun `dialog confirm only accepts in-dialog confirm in logout context and rejects danger`() {
         val cancel = node(1, text = "取消", tag = "button", clickable = true, inDialog = true, x = 100f, y = 1000f, w = 300f)
         val delete = node(2, text = "注销账号", tag = "button", clickable = true, inDialog = true, x = 500f, y = 1000f, w = 300f)

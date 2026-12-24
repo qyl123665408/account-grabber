@@ -32,6 +32,7 @@ object WorkerProtocol {
 
     /** 通用登录/退出/切换适配新增：滚到底部 / 历史回退 / JS confirm 策略 */
     const val T_SCROLL_BOTTOM = "scrollBottom"
+    const val T_SCROLL_NODE = "scrollNode"
     const val T_GO_BACK = "goBack"
     const val T_SET_DIALOG_POLICY = "setDialogPolicy"
     const val T_TAP_AT = "tapAt"
@@ -73,3 +74,6 @@ data class DialogPolicyPayload(val mode: String = "off")
 
 @Serializable
 data class TapAtPayload(val x: Float, val y: Float, val viewportWidth: Float)
+
+@Serializable
+data class ScrollNodePayload(val nodeId: Int)

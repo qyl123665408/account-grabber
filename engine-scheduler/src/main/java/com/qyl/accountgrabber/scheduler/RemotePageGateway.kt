@@ -9,6 +9,7 @@ import com.qyl.accountgrabber.model.WaitResult
 import com.qyl.accountgrabber.model.WorkerCapabilities
 import com.qyl.accountgrabber.worker.DialogPolicyPayload
 import com.qyl.accountgrabber.worker.LoadPayload
+import com.qyl.accountgrabber.worker.ScrollNodePayload
 import com.qyl.accountgrabber.worker.TapAtPayload
 import com.qyl.accountgrabber.worker.TapNodePayload
 import com.qyl.accountgrabber.worker.TypeIntoPayload
@@ -98,6 +99,11 @@ class RemotePageGateway(
 
     override suspend fun scrollToBottom(): Boolean {
         val resp = callSoft(WorkerProtocol.T_SCROLL_BOTTOM, "{}", 8000) ?: return false
+        return resp.data == "true"
+    }
+
+    override suspend fun scrollNodeIntoView(nodeId: Int): Boolean {
+        val resp = callSoft(WorkerProtocol.T_SCROLL_NODE, json.encodeToString(ScrollNodePayload(nodeId)), 8000) ?: return false
         return resp.data == "true"
     }
 

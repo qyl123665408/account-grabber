@@ -8,6 +8,7 @@ import com.qyl.accountgrabber.model.Rules
 import com.qyl.accountgrabber.model.SystemTimeSource
 import com.qyl.accountgrabber.model.TimeSource
 import com.qyl.accountgrabber.recognition.AuthRecognizer
+import com.qyl.accountgrabber.recognition.AuthTexts
 import com.qyl.accountgrabber.recognition.PopupRecognizer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -284,6 +285,7 @@ class AuthFlow(
         if (timeoutMs <= 0) return false
         val deadline = time.now() + timeoutMs.coerceAtLeast(2000)
         val scrollAttempts = mutableMapOf<String, Int>()
+        val nodeScrollAttempts = mutableMapOf<String, Int>()
         val meClickedSigs = mutableSetOf<String>()
         var backCount = 0
         var policySet = false
@@ -301,7 +303,7 @@ class AuthFlow(
                 if (time.now() >= deadline) {
                     throw AuthException(
                         "未找到页面级「退出登录」入口（已尝试我的页滚动与子页回退，不点更换帐号）" +
-                            "page=${snap.title} url=${snap.finalUrl}"
+                            "page=${snap.title} url=${snap.finalUrl}${logoutDiag(snap, rules)}"
                     )
                 }
                 // 1) 已确认未登录
@@ -341,10 +343,11 @@ class AuthFlow(
                     lastLogoutClickAt = now
                     tap(pageLogout.id)
                     val after = waitFor(2500) { s ->
-                        AuthRecognizer.isLoggedOut(s, rules) || s.nodes.any { it.inDialog }
+                        AuthRecognizer.isLoggedOut(s, rules) ||
+                            AuthRecognizer.dialogConfirmButton(s, rules).node != null
                     }
                     if (after != null && AuthRecognizer.isLoggedOut(after, rules)) return true
-                    if (after != null && after.nodes.any { it.inDialog }) continue
+                    if (after != null && AuthRecognizer.dialogConfirmButton(after, rules).node != null) continue
                     // 未确认退出时给页面留出提交/跳转时间，再重新取快照判断
                     pause(600)
                     continue
@@ -380,21 +383,40 @@ class AuthFlow(
                     waitFor(1500) { s -> signature(s) != before || AuthRecognizer.findPageLogout(s, rules) != null }
                     continue
                 }
-                // 6) 「我的」页底部：真实站点底部导航固定、内容放在内部滚动容器里，只滚 window 不会移动列表；
-                //    WebPage.scrollToBottom 会同时滚动所有内层滚动容器，这里最多滚 3 轮兼容懒加载。
+                // 6a) 直接定位 DOM 里的退出登录节点，用浏览器原生 scrollIntoView 滚进视口：
+                //     真实站点可能是多层嵌套滚动容器（uni-scroll-view / 内部 div / 固定底栏），
+                //     与其猜哪个容器在滚，不如把退出按钮本身滚进视口。
+                val remoteLogout = AuthRecognizer.findLogoutTargetAnywhere(snap, rules)
+                if (remoteLogout != null) {
+                    val key = "$sig#${remoteLogout.id}"
+                    val nodeTries = nodeScrollAttempts[key] ?: 0
+                    if (nodeTries < 2) {
+                        nodeScrollAttempts[key] = nodeTries + 1
+                        if (gateway.scrollNodeIntoView(remoteLogout.id)) {
+                            log(
+                                "CLAIM_LOGOUT",
+                                "已定位并滚动到「${AuthRecognizer.safeTextOf(remoteLogout)}」入口（第 ${nodeTries + 1} 次）",
+                            )
+                            waitFor(900) { s -> AuthRecognizer.findPageLogout(s, rules) != null }
+                            continue
+                        }
+                    }
+                }
+                // 6b) 兜底：页面还没渲染出退出入口（懒加载）→ 滚到底触发加载，每页最多 3 轮。
+                //     注意只等“找到退出入口”，不能把任意 inDialog 当完成条件，否则整页误判弹层时会空转。
                 val scrollTries = scrollAttempts[sig] ?: 0
                 if (scrollTries < 3) {
                     scrollAttempts[sig] = scrollTries + 1
                     if (gateway.scrollToBottom()) {
                         log("CLAIM_LOGOUT", "已滚动页面到底部查找「退出登录」入口（第 ${scrollTries + 1} 次）")
-                        waitFor(1000) { s -> AuthRecognizer.findPageLogout(s, rules) != null || s.nodes.any { it.inDialog } }
+                        waitFor(900) { s -> AuthRecognizer.findPageLogout(s, rules) != null }
                         continue
                     }
                 }
                 if (time.now() >= deadline) {
                     throw AuthException(
                         "未找到页面级「退出登录」入口（已尝试我的页滚动与子页回退，不点更换帐号）" +
-                            "page=${snap.title} url=${snap.finalUrl}"
+                            "page=${snap.title} url=${snap.finalUrl}${logoutDiag(snap, rules)}"
                     )
                 }
                 pause(pollMs)
@@ -475,6 +497,27 @@ class AuthFlow(
             if (snap != null && predicate(snap)) return snap
             if (time.now() >= end) return null
             pause(300)
+        }
+    }
+
+    /** 退出失败时把 DOM 里退出入口的状态压缩成一行诊断，方便从失败卡片直接看出卡在哪里 */
+    private fun logoutDiag(snap: PageSnapshot, rules: Rules): String {
+        val words = (listOf("退出登录", "退出登陆", "退出帐号", "退出账号", "安全退出", "注销登录") + rules.logout.buttons)
+            .map { AuthTexts.compact(it) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        val hits = snap.nodes.filter { n ->
+            val t = AuthTexts.compact(AuthRecognizer.safeTextOf(n))
+            words.any { w -> t.contains(w) }
+        }
+        val target = AuthRecognizer.findLogoutTargetAnywhere(snap, rules)
+        return buildString {
+            append("；诊断：命中=${hits.size}")
+            hits.take(2).forEach { n ->
+                append(" [vp=${n.inViewport},dlg=${n.inDialog},obs=${n.obscured},clk=${n.clickable},y=${n.rect.centerY.toInt()}]")
+            }
+            if (hits.isEmpty()) append(" 文本含退出=${snap.pageText.contains("退出")}")
+            append(" 可滚动目标=${target?.id ?: -1}")
         }
     }
 
