@@ -124,7 +124,10 @@ object DomScripts {
       }
       return false;
     }
-    // 返回遮挡中心点的最上层元素摘要；未遮挡返回空串（真实站点退出按钮在视口内但可能被透明层/固定栏盖住）
+    // 返回遮挡中心点的最上层元素摘要；未遮挡返回空串（真实站点退出按钮在视口内但可能被透明层/固定栏盖住）。
+    // V1.08：整页被同一层盖住时每个节点都会命中同一遮挡物；按元素缓存摘要，且不读 innerText（会强制同步布局），
+    // 避免快照在低端机上因大量重复样式/布局计算卡住主线程而触发 Worker snapshot 超时。
+    var obscurerCache = (typeof WeakMap !== 'undefined') ? new WeakMap() : null;
     function obscurerOf(el, r){
       try {
         var cx = r.left + r.width / 2, cy = r.top + r.height / 2;
@@ -132,6 +135,10 @@ object DomScripts {
         var top = document.elementFromPoint(cx, cy);
         if (!top) return '';
         if (top === el || el.contains(top) || top.contains(el)) return '';
+        if (obscurerCache) {
+          var cached = obscurerCache.get(top);
+          if (cached) return cached;
+        }
         var tg = String(top.tagName || '').toLowerCase();
         var idPart = top.id ? ('#' + String(top.id)) : '';
         var clsPart = '';
@@ -139,9 +146,18 @@ object DomScripts {
         if (clsRaw) clsPart = '.' + clsRaw.split(/\s+/).slice(0, 2).join('.');
         var cs = null;
         try { cs = window.getComputedStyle(top); } catch (e2) {}
-        var txt = norm(top.innerText || top.textContent || '').slice(0, 16);
-        return (tg + idPart + clsPart + '[pos=' + (cs ? cs.position : '') + ',z=' + (cs ? cs.zIndex : '') +
-          ',pe=' + (cs ? cs.pointerEvents : '') + ',txt=' + txt + ']').slice(0, 140);
+        var txt = '';
+        try {
+          var kids = top.childNodes || [];
+          for (var k = 0; k < kids.length && txt.length < 24; k++) {
+            if (kids[k].nodeType === 3) txt += (kids[k].nodeValue || '');
+          }
+          if (!txt) txt = String(top.getAttribute('aria-label') || top.getAttribute('title') || '');
+        } catch (e3) {}
+        var summary = (tg + idPart + clsPart + '[pos=' + (cs ? cs.position : '') + ',z=' + (cs ? cs.zIndex : '') +
+          ',pe=' + (cs ? cs.pointerEvents : '') + ',txt=' + norm(txt).slice(0, 16) + ']').slice(0, 120);
+        if (obscurerCache) obscurerCache.set(top, summary);
+        return summary;
       } catch (e) { return ''; }
     }
     function isSemanticClickable(tag, role, cls, cs, el){

@@ -57,6 +57,9 @@ class WebPage(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private var loadDeferred: CompletableDeferred<LoadResult>? = null
+    /** 最近一次主文档 URL/标题缓存：快照超时兜底时不在主线程回调 WebView getter，避免渲染进程卡顿时二次阻塞 */
+    @Volatile private var lastUrl: String = ""
+    @Volatile private var lastTitle: String = ""
 
     /** window.confirm 自动确认策略：仅退出/切换流程期间为 LOGOUT_SWITCH，其余一律不确认 */
     @Volatile
@@ -73,7 +76,17 @@ class WebPage(
         }
         configureSettings()
         webView.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                if (url != null) lastUrl = url
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                if (url != null) lastUrl = url
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
+                if (url != null) lastUrl = url
+                lastTitle = view?.title ?: lastTitle
                 loadDeferred?.let { if (!it.isCompleted) it.complete(LoadResult(ok = true, finalUrl = url ?: "", title = view?.title ?: "")) }
             }
 
@@ -105,6 +118,10 @@ class WebPage(
         }
         // 原生 JS confirm：只有退出/切换语境且文案命中白名单才自动确认，其余按取消处理（不弹系统框）
         webView.webChromeClient = object : WebChromeClient() {
+            override fun onReceivedTitle(view: WebView?, title: String?) {
+                if (title != null) lastTitle = title
+            }
+
             override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
                 return try {
                     if (DialogAutoConfirm.shouldAccept(dialogAutoConfirmMode, message)) {
@@ -155,6 +172,8 @@ class WebPage(
     suspend fun load(url: String, timeoutMs: Long): LoadResult = withContext(Dispatchers.Main.immediate) {
         val deferred = CompletableDeferred<LoadResult>()
         loadDeferred = deferred
+        lastUrl = url
+        lastTitle = ""
         try {
             webView.stopLoading()
             webView.loadUrl(url)
@@ -164,7 +183,7 @@ class WebPage(
         }
         val result = withTimeoutOrNull(timeoutMs.coerceAtLeast(1000)) { deferred.await() }
         loadDeferred = null
-        val r = result ?: return@withContext LoadResult(ok = false, error = "TIMEOUT", finalUrl = webView.url ?: url)
+        val r = result ?: return@withContext LoadResult(ok = false, error = "TIMEOUT", finalUrl = lastUrl.ifEmpty { url })
         if (!r.ok) return@withContext r
         // 等待 document.readyState=complete 与 DOM 静默
         val deadline = SystemClock.elapsedRealtime() + 1500
@@ -248,7 +267,7 @@ class WebPage(
             } catch (_: Throwable) {
             }
         }
-        return PageSnapshot(finalUrl = webView.url ?: "", title = webView.title ?: "", takeAt = System.currentTimeMillis())
+        return PageSnapshot(finalUrl = lastUrl, title = lastTitle, takeAt = System.currentTimeMillis())
     }
 
     suspend fun waitForText(keywords: List<String>, timeoutMs: Long): WaitResult = withContext(Dispatchers.Main.immediate) {

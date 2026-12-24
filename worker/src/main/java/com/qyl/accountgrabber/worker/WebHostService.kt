@@ -73,7 +73,23 @@ class WebHostService : Service() {
             }
             try {
                 target?.send(replyMsg)
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                // V1.08：应答 Bundle 发送失败（如快照过大超 Binder 事务限制）时不能静默吞掉，
+                // 否则主进程只能等到 IPC 超时才报 WORKER_TIMEOUT；改为立即回一条最小错误应答便于诊断与快速恢复。
+                try {
+                    val err = ("WORKER_SEND_FAILED:${t.javaClass.simpleName}:${t.message ?: ""}").take(240)
+                    val fbData = Bundle().apply {
+                        putString(WorkerProtocol.KEY_ID, resp.id)
+                        putBoolean(WorkerProtocol.KEY_OK, false)
+                        putString(WorkerProtocol.KEY_ERROR, err)
+                    }
+                    val fbMsg = Message.obtain().apply {
+                        what = WorkerProtocol.MSG_RESPONSE
+                        this.data = fbData
+                    }
+                    target?.send(fbMsg)
+                } catch (_: Throwable) {
+                }
             }
             if (req.type == WorkerProtocol.T_SHUTDOWN) {
                 stopSelf()

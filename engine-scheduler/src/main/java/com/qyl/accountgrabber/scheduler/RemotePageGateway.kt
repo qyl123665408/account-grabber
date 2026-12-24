@@ -61,7 +61,8 @@ class RemotePageGateway(
     }
 
     override suspend fun snapshot(): PageSnapshot {
-        val resp = call(WorkerProtocol.T_SNAPSHOT, "{}", 15000)
+        // V1.08：低端机页面节点多时快照可能短暂耗时；给 20s 余量（Worker 内部 JS 超时 8s 仍会兜底返回）
+        val resp = call(WorkerProtocol.T_SNAPSHOT, "{}", 20000)
         return json.decodeFromString(PageSnapshot.serializer(), resp.data ?: "{}")
     }
 
