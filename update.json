@@ -1,13 +1,13 @@
 {
-  "versionCode": 19,
-  "versionName": "1.1.3",
+  "versionCode": 20,
+  "versionName": "1.1.4",
   "apkUrls": [
-    "https://github.com/qyl123665408/account-grabber/releases/download/v1.1.3/account-grabber-1.1.3.apk",
-    "https://raw.githubusercontent.com/qyl123665408/account-grabber/v1.1.3/apk/account-grabber-1.1.3.apk"
+    "https://github.com/qyl123665408/account-grabber/releases/download/v1.1.4/account-grabber-1.1.4.apk",
+    "https://raw.githubusercontent.com/qyl123665408/account-grabber/v1.1.4/apk/account-grabber-1.1.4.apk"
   ],
-  "apkSha256": "61d97d5aadc39c79e25a906c83bd5faa03c14adfddf48af426aa6fee45799774",
-  "apkSize": 51725883,
-  "notes": "v1.1.3 正式版",
-  "publishedAt": "2026-12-25T04:45:49Z",
+  "apkSha256": "1b388954e62811d80579c1d6d62059f024cb478059344f72e32015cf1eee2ccc",
+  "apkSize": 51729979,
+  "notes": "v1.1.4 正式版",
+  "publishedAt": "2026-12-25T05:57:19Z",
   "force": false
 }
