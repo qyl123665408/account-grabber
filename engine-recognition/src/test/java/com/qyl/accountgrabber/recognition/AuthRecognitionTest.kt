@@ -449,6 +449,13 @@ class AuthRecognitionTest {
     }
 
     @Test
+    fun `login error text falls back to toast at page text tail when node filtered`() {
+        val plain = node(1, text = "登录", tag = "uni-button", clickable = true, x = 100f, y = 500f)
+        val s = snap(listOf(plain), "登录 请输入帐号 请输入密码 帐号或密码错误")
+        assertEquals("帐号或密码错误", AuthRecognizer.loginErrorText(s, rules))
+    }
+
+    @Test
     fun `logged-out me page with settings menu and logout hint is not logged in`() {
         val nodes = listOf(
             node(1, text = "请登录", x = 40f, y = 120f),

@@ -38,13 +38,16 @@ class AuthFlow(
 
     /**
      * 用给定账号/密码登录并确认已登录。
-     * @param onBeforeSubmit 真正点击登录提交按钮之前回调（用于标记 loginAttempted）
+     * 每次调用最多提交一次：提交后只轮询结果，绝不再填表/重复提交（真实站点成功后会先在登录页停留约 2 秒再 switchTab）。
+     * @param storedLoginCheck 提交后本地登录态兜底探测（站点已写入 userInfo 但页面无登录后标志时用；仅在页面已无密码框时检查）
+     * @param onBeforeSubmit 真正点击登录提交按钮成功之后回调（用于标记 loginAttempted）
      * @throws AuthException 表单缺失/不唯一、填写失败、验证码/协议拦截、登录报错或超时
      */
     suspend fun login(
         account: String,
         password: String,
         timeoutMs: Long,
+        storedLoginCheck: suspend () -> Boolean = { false },
         onBeforeSubmit: () -> Unit = {},
     ) {
         val deadline = time.now() + timeoutMs.coerceAtLeast(3000)
@@ -76,6 +79,24 @@ class AuthFlow(
             }
 
             val pwdPick = AuthRecognizer.findPasswordInput(snap)
+            val hasPasswordFormNode = snap.nodes.any {
+                it.visible && it.tag.equals("input", ignoreCase = true) && it.type.equals("password", ignoreCase = true)
+            }
+
+            if (submitted) {
+                // 已提交：只轮询核对结果，绝不再填表/重复提交。
+                // 真实站点登录成功后仍会留在登录页约 2 秒（toast 淡出后密码框短暂重新可见）；
+                // 此时若重复提交，第二次填表/点击会在站点切到 user/index 后落到新页面的同号节点，实测误点了底部“动漫”tab。
+                // 本地登录态兜底：页面已完全离开登录表单（无密码框节点）但无「退出登录」等标志时，以本地 userInfo 判定成功。
+                if (!hasPasswordFormNode && storedLoginCheck()) {
+                    log("LOGIN_ASSIST", "已通过本地登录态确认登录成功（当前页=${snap.title}）")
+                    return
+                }
+                if (time.now() >= deadline) throw AuthException("点击登录后未确认登录成功（超时）")
+                pause(pollMs)
+                continue
+            }
+
             if (pwdPick.ok) {
                 // 3) 表单就绪：填表并提交
                 val pwd = pwdPick.node!!
@@ -85,30 +106,37 @@ class AuthFlow(
                 val acc = accPick.node ?: throw AuthException("未找到账号输入框（${accPick.reason}）")
                 val preBtn = AuthRecognizer.findLoginButton(snap, rules, pwd)
                 if (preBtn.ambiguous) throw AuthException("登录按钮不唯一（${preBtn.reason}），已停止自动填写")
-                val preBtnNode = preBtn.node ?: throw AuthException("未找到登录按钮（${preBtn.reason}），已停止自动填写")
+                preBtn.node ?: throw AuthException("未找到登录按钮（${preBtn.reason}），已停止自动填写")
                 if (!gateway.typeInto(acc.id, account)) throw AuthException("填写账号失败（输入框失效或值未写入）")
                 if (!gateway.typeInto(pwd.id, password)) throw AuthException("填写密码失败（输入框失效或值未写入）")
 
+                // 填写后必须用同一次新快照里的密码框与按钮：页面若已切换，不再回退使用旧快照按钮节点
                 val snap2 = snapshotOrNull() ?: snap
-                val pwd2 = AuthRecognizer.findPasswordInput(snap2).node ?: pwd
+                val pwd2Pick = AuthRecognizer.findPasswordInput(snap2)
+                if (!pwd2Pick.ok) {
+                    log("LOGIN_ASSIST", "填写后登录表单已消失（页面可能已切换），改为核对登录结果")
+                    continue
+                }
+                val pwd2 = pwd2Pick.node!!
                 val btnPick = AuthRecognizer.findLoginButton(snap2, rules, pwd2)
                 if (btnPick.ambiguous) throw AuthException("登录按钮不唯一（${btnPick.reason}），已停止自动填写")
-                val btn = btnPick.node ?: preBtnNode
+                val btn = btnPick.node
+                if (btn == null) {
+                    log("LOGIN_ASSIST", "填写后未找到登录按钮（页面可能已切换），改为核对登录结果")
+                    continue
+                }
                 AuthRecognizer.loginErrorText(snap2, rules)?.let { throw AuthException("登录失败：$it") }
+                if (!tap(btn.id)) {
+                    // 快照与点击之间页面切换/重绘导致节点失效：回到主循环重新快照，若已登录直接确认成功
+                    log("LOGIN_ASSIST", "点击登录按钮时节点已失效，重新核对页面")
+                    pause(200)
+                    continue
+                }
                 onBeforeSubmit()
-                if (!tap(btn.id)) throw AuthException("点击登录按钮失败（节点失效）")
                 submitted = true
                 submittedAt = time.now()
                 log("LOGIN_ASSIST", "已提交登录（账号=${mask(account)}），等待结果")
                 pause(300)
-                continue
-            }
-
-            if (submitted) {
-                // 已提交：轮询核对结果
-                AuthRecognizer.loginErrorText(snap, rules)?.let { throw AuthException("登录失败：$it") }
-                if (time.now() >= deadline) throw AuthException("点击登录后未确认登录成功（超时）")
-                pause(pollMs)
                 continue
             }
 

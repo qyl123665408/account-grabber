@@ -637,6 +637,13 @@ object AuthRecognizer {
             val t = AuthTexts.compact(raw)
             if (words.any { t.contains(it) }) return raw
         }
+        // v1.1.4：站点 toast 偶尔被快照节点过滤/遮挡时，页面正文末尾通常仍留有 toast 文案（uni-toast 追加在 body 末尾）。
+        // 只检查末尾 160 字，避免把页面里的帮助文案误当登录报错。
+        val tail = AuthTexts.compact(snap.pageText).takeLast(160)
+        if (tail.isNotEmpty()) {
+            val hit = words.filter { tail.contains(it) }.maxByOrNull { it.length }
+            if (hit != null) return hit
+        }
         return null
     }
 

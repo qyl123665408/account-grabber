@@ -34,6 +34,7 @@ class AuthFlowTest {
         val dialogModes = mutableListOf<String>()
         val softCalls = mutableListOf<String>()
         var onTap: (Int) -> Unit = {}
+        var onType: (Int, String) -> Unit = { _, _ -> }
         var onFallbackTap: (Int) -> Unit = {}
         var scrollSupported = false
         var scrollNodeSupported = false
@@ -62,6 +63,7 @@ class AuthFlowTest {
         }
         override suspend fun typeInto(nodeId: Int, value: String): Boolean {
             typed += nodeId to value
+            onType(nodeId, value)
             return true
         }
         override suspend fun screenshot(): String? = null
@@ -253,6 +255,85 @@ class AuthFlowTest {
             assertTrue(e.message!!.contains("账号或密码错误"))
         }
         assertEquals(listOf(3), gw.tapped)
+    }
+
+    @Test
+    fun `login does not resubmit while password form stays visible before site redirect`() {
+        // v1.1.4 真实站点：登录成功后仍留在登录页约 2 秒（toast 淡出后密码框短暂重新可见）；旧实现会再次填表提交，
+        // 第二次点击落在 switchTab 后的新页面同号节点上（实测误点底部“动漫”tab）。
+        val time = FakeTime()
+        val gw = FakeGateway(loginFormSnap())
+        val logged = loggedInSnap()
+        var submits = 0
+        gw.onTap = { id ->
+            if (id == 3) {
+                submits++
+                gw.snapshot = loginFormSnap()
+            }
+        }
+        val flow = AuthFlow(gw, Rules(), time = time, pause = { ms ->
+            time.t += ms
+            if (submits > 0 && time.t >= 1500) gw.snapshot = logged
+        })
+        kotlinx.coroutines.runBlocking { flow.login("mock_user_001", "Init@1", 6000) }
+        assertEquals(1, submits)
+        assertEquals(listOf(3), gw.tapped)
+        assertEquals(listOf(1 to "mock_user_001", 2 to "Init@1"), gw.typed)
+    }
+
+    @Test
+    fun `login does not tap old button when page changes during fill`() {
+        val time = FakeTime()
+        val gw = FakeGateway(loginFormSnap())
+        val logged = loggedInSnap()
+        gw.onType = { id, _ -> if (id == 2) gw.snapshot = logged }
+        val flow = newFlow(gw, time)
+        kotlinx.coroutines.runBlocking { flow.login("mock_user_001", "Init@1", 5000) }
+        assertEquals(listOf(1 to "mock_user_001", 2 to "Init@1"), gw.typed)
+        assertTrue("页面已切换时不得再用旧快照按钮点击新页面节点", gw.tapped.isEmpty())
+    }
+
+    @Test
+    fun `login accepts stored session when site lands on page without login markers`() {
+        val time = FakeTime()
+        val gw = FakeGateway(loginFormSnap())
+        val anime = snap(
+            listOf(
+                node(70, text = "动漫", x = 40f, y = 20f, w = 200f, h = 60f),
+                node(71, text = "搜索动漫", label = "搜索动漫", tag = "input", x = 120f, y = 100f, w = 400f, h = 60f),
+                node(72, text = "首页", tag = "a", clickable = true, inBar = true, x = 0f, y = 1860f, w = 180f, h = 56f),
+                node(73, text = "动漫", tag = "a", clickable = true, inBar = true, x = 180f, y = 1860f, w = 180f, h = 56f),
+                node(74, text = "视频", tag = "a", clickable = true, inBar = true, x = 360f, y = 1860f, w = 180f, h = 56f),
+                node(75, text = "短剧", tag = "a", clickable = true, inBar = true, x = 540f, y = 1860f, w = 180f, h = 56f),
+                node(76, text = "我的", tag = "a", clickable = true, inBar = true, x = 720f, y = 1860f, w = 180f, h = 56f),
+            ),
+            pageText = "动漫 搜索动漫 今日更新 【弩级战队HXEROS】 首页 动漫 视频 短剧 我的",
+        ).copy(finalUrl = "https://yymh1627.com/#/pages/channels/anime")
+        gw.onTap = { id -> if (id == 3) gw.snapshot = anime }
+        var probes = 0
+        val flow = newFlow(gw, time)
+        kotlinx.coroutines.runBlocking {
+            flow.login("mock_user_001", "Init@1", 5000, storedLoginCheck = { probes++; true })
+        }
+        assertTrue(probes >= 1)
+        assertEquals(listOf(3), gw.tapped)
+        assertEquals(2, gw.typed.size)
+    }
+
+    @Test
+    fun `login times out after single submit when error toast missed and password form remains`() {
+        val time = FakeTime()
+        val gw = FakeGateway(loginFormSnap())
+        gw.onTap = { id -> if (id == 3) gw.snapshot = loginFormSnap() }
+        val flow = newFlow(gw, time)
+        try {
+            kotlinx.coroutines.runBlocking { flow.login("mock_user_001", "wrong", 2500) }
+            fail("未识别登录成功/报错时应超时")
+        } catch (e: AuthException) {
+            assertTrue(e.message!!.contains("超时"))
+        }
+        assertEquals("提交一次后不得因密码框仍可见而重复提交", 1, gw.tapped.size)
+        assertEquals(2, gw.typed.size)
     }
 
     // ---------------- 退出 / 切换 ----------------

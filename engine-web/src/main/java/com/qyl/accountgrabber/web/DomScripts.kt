@@ -176,9 +176,11 @@ object DomScripts {
       return !!(cs && cs.cursor === 'pointer');
     }
     var all = document.querySelectorAll('body *');
-    var registry = [];
+    // V1.1.4：节点 id 在本文档内全局单调递增并记在 DOM 元素上，绝不在新快照里复用旧 id。
+    // 否则页面切换（如登录成功 switchTab）后，旧快照按钮 id 会指向新页面同号节点，造成误点（实测误点“动漫”tab）。
+    var registry = {};
     var nodes = [];
-    var id = 0;
+    window.__agNodeSeq = window.__agNodeSeq || 0;
     // V1.1.1：弹窗根元素去重收集（取最上层可见弹层根，保留视觉行顺序）
     var dialogRoots = [];
     var dialogRootSeen = [];
@@ -244,9 +246,11 @@ object DomScripts {
       var inViewport = (r.bottom > 0 && r.right > 0 && r.top < winH && r.left < winW);
       var disabled = (el.disabled === true) || (el.getAttribute('aria-disabled') === 'true');
       var obscuredBy = (inViewport && (editable || rawText.length > 0 || label.length > 0)) ? obscurerOf(el, r) : '';
-      registry.push(el);
+      var nid = el.__agNodeId;
+      if (!nid) { nid = (++window.__agNodeSeq); try { el.__agNodeId = nid; } catch (eId) {} }
+      registry[nid] = el;
       nodes.push({
-        id: id++,
+        id: nid,
         text: rawText,
         label: label,
         tag: tag,
@@ -365,7 +369,7 @@ object DomScripts {
 (function(){
   try {
     var el = window.__agNodes ? window.__agNodes[$nodeId] : null;
-    if (!el) return JSON.stringify({ ok: false, error: 'STALE_NODE' });
+    if (!el || el.isConnected === false || (el.isConnected === undefined && document.documentElement && !document.documentElement.contains(el))) return JSON.stringify({ ok: false, error: 'STALE_NODE' });
     try { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); }
     catch (e0) {
       try { el.scrollIntoView({ block: 'center', inline: 'center' }); }
@@ -383,7 +387,7 @@ object DomScripts {
 (function(){
   try {
     var el = window.__agNodes ? window.__agNodes[$nodeId] : null;
-    if (!el) return JSON.stringify({ ok: false, error: 'STALE_NODE' });
+    if (!el || el.isConnected === false || (el.isConnected === undefined && document.documentElement && !document.documentElement.contains(el))) return JSON.stringify({ ok: false, error: 'STALE_NODE' });
     try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
     var r = el.getBoundingClientRect();
     var winW = window.innerWidth || 0, winH = window.innerHeight || 0;
@@ -397,7 +401,7 @@ object DomScripts {
 (function(){
   try {
     var el = window.__agNodes ? window.__agNodes[$nodeId] : null;
-    if (!el) return 'STALE_NODE';
+    if (!el || el.isConnected === false || (el.isConnected === undefined && document.documentElement && !document.documentElement.contains(el))) return 'STALE_NODE';
     if (typeof el.click === 'function') { el.click(); return 'CLICK_OK'; }
     el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
     return 'CLICK_EVENT_OK';
@@ -600,7 +604,7 @@ object DomScripts {
 (function(){
   try {
     var el = window.__agNodes ? window.__agNodes[$nodeId] : null;
-    if (!el) return 'STALE_NODE';
+    if (!el || el.isConnected === false || (el.isConnected === undefined && document.documentElement && !document.documentElement.contains(el))) return 'STALE_NODE';
     var value = $jsonValueLiteral;
     el.scrollIntoView({ block: 'center', inline: 'center' });
     try { el.focus(); } catch (e) {}

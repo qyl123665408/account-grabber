@@ -22,8 +22,8 @@ android {
         applicationId = "com.qyl.accountgrabber"
         minSdk = 26
         targetSdk = 34
-        versionCode = 19
-        versionName = "1.1.3"
+        versionCode = 20
+        versionName = "1.1.4"
         vectorDrawables { useSupportLibrary = true }
     }
 

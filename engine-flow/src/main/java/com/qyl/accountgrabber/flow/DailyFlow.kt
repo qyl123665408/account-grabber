@@ -249,7 +249,19 @@ class DailyFlow(
             pause(900)
         }
         try {
-            auth.login(st.account.username, password, config.stepTimeoutMs.coerceAtLeast(12000) * 2)
+            auth.login(
+                st.account.username,
+                password,
+                config.stepTimeoutMs.coerceAtLeast(12000) * 2,
+                storedLoginCheck = {
+                    // v1.1.4：若站点登录成功已写入 userInfo/memberSession，但页面停在无「退出登录」标志的页（或用户中心尚未刷新），
+                    // 只要当前页已离开登录表单即可按本地登录态确认成功；随后仍会校验 userInfo 必须匹配目标账号。
+                    val probe = readLocal(st, listOf(d.localUserInfoKey, d.localMemberSessionKey))
+                    val ui = probe[d.localUserInfoKey].orEmpty()
+                    val session = probe[d.localMemberSessionKey].orEmpty()
+                    ui.contains(st.account.username) && session.isNotBlank()
+                },
+            )
         } catch (e: AuthException) {
             val diag = snapshotDiag(st)
             safeLog(st, LogLevel.ERROR, "DAILY_LOGIN", "登录失败诊断：$diag")
