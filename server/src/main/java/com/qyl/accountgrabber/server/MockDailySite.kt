@@ -232,8 +232,10 @@ button{display:block;width:100%;padding:12px;margin:8px 0;border:none;border-rad
 .spacer{height:900px}
 .close-btn{display:inline-block;width:auto;padding:6px 12px;background:#e8382f;color:#fff;border-radius:12px;font-size:13px;margin-left:8px}
 .login-out-btn{background:#e8382f;color:#fff;border:none;border-radius:8px}
-.m-c-menu{display:flex;justify-content:flex-end;padding:8px 12px;color:#e8382f}
-.m-c-menu span{cursor:pointer;padding:6px 10px}
+.m-c-menu{display:flex;justify-content:space-between;align-items:center;padding:8px 12px;color:#e8382f}
+.m-c-m-l{color:#333}
+.m-c-m-r{cursor:pointer;padding:6px 10px;color:#e8382f}
+.m-c-menu .edit-btn{cursor:pointer;padding:6px 10px}
 input{display:block;width:100%;box-sizing:border-box;padding:10px;margin:4px 0 12px;font-size:16px}
 .err{color:#d33;margin:8px 0}
 </style></head><body>
@@ -421,17 +423,23 @@ function render(){
     var fav=favList();
     var listHtml='';
     fav.forEach(function(id){
-      listHtml+='<div class="shelf-row">'+id+(shelfEditing?'<button class="close-btn" onclick="removeShelf(\''+id+'\')">删除</button>':'')+'</div>';
+      listHtml+='<div class="shelf-row">'+id+(shelfEditing?'<button class="close-btn" onclick="removeShelf(\''+id+'\')">×</button>':'')+'</div>';
     });
     if(!fav.length) listHtml='<p>书架为空</p>';
+    // 对齐真实站点：外层 .m-c-menu 不绑定点击；「编辑」在右侧 .m-c-m-r 上，编辑态为“清空/完成”两个 .edit-btn
     show('<div class="header">我的漫画</div>'+
-      '<div class="card"><h2>我的书架 ('+fav.length+')</h2><div class="m-c-menu" onclick="toggleShelfEdit()"><span>'+(shelfEditing?'完成':'编辑')+'</span></div></div>'+
+      '<div class="card"><div class="m-c-menu"><div class="m-c-m-l">我的书架 ('+fav.length+')</div>'+
+      (shelfEditing
+        ? '<div class="m-c-m-r"><span class="edit-btn edit-clear" onclick="clearShelf()">清空</span><span class="edit-btn" onclick="toggleShelfEdit()">完成</span></div>'
+        : '<div class="m-c-m-r" onclick="toggleShelfEdit()"> 编辑 </div>')+
+      '</div></div>'+
       '<div class="card">'+listHtml+'</div>');
     return;
   }
   go('/pages/index/index');
 }
 function toggleShelfEdit(){ shelfEditing=!shelfEditing; render(); }
+function clearShelf(){ saveFav([]); shelfEditing=false; render(); }
 function removeShelf(id){
   var a=favList().filter(function(x){return x!==id;});
   saveFav(a); render();

@@ -1,5 +1,6 @@
 package com.qyl.accountgrabber.config
 
+import com.qyl.accountgrabber.model.DailyRules
 import com.qyl.accountgrabber.model.Rules
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -33,6 +34,10 @@ object RulesCodec {
     private val AUTO_LOGIN_OLD_DEFAULT_LOGGED_OUT = listOf("请登录", "密码登录", "账号登录")
     /** V1.03 移除「任务中心」；V1.09 实测未登录我的页也显示「系统设置」，两者都不能作为已登录标志 */
     private val AUTO_LOGIN_REMOVED_MARKERS = setOf("任务中心", "系统设置")
+    /** v1.1.3：旧默认把「编辑」点在整个 .m-c-menu 容器上（真实站点容器无点击事件），迁移到右侧 .m-c-m-r */
+    private const val OLD_SHELF_MENU_SELECTOR = ".m-c-menu"
+    private val SHELF_EDIT_DEFAULT = DailyRules().shelfMenuSelector
+    private val SHELF_DONE_DEFAULT = DailyRules().shelfDoneSelector
 
     fun migrate(rules: Rules): Rules {
         val oldSettings = rules.settings
@@ -58,14 +63,24 @@ object RulesCodec {
             oldAuto.loggedOutMarkers
         }
         val newAuto = oldAuto.copy(loggedInMarkers = loggedInMarkers, loggedOutMarkers = loggedOutMarkers)
+        // v1.1.3：旧默认 .m-c-menu 容器无点击事件，迁移到真实站点可点击的 .m-c-menu .m-c-m-r
+        val oldDaily = rules.daily
+        val migratedShelfMenu = oldDaily.shelfMenuSelector.trim().let { sel ->
+            if (sel.isEmpty() || sel == OLD_SHELF_MENU_SELECTOR) SHELF_EDIT_DEFAULT else oldDaily.shelfMenuSelector
+        }
+        val newDaily = oldDaily.copy(
+            shelfMenuSelector = migratedShelfMenu,
+            shelfDoneSelector = oldDaily.shelfDoneSelector.ifBlank { SHELF_DONE_DEFAULT },
+        )
         if (changeKeywords == oldSettings.changePasswordKeywords && logoutButtons == oldLogout.buttons &&
-            submitButtons == oldCp.submitButtons && newAuto == oldAuto
+            submitButtons == oldCp.submitButtons && newAuto == oldAuto && newDaily == oldDaily
         ) return rules
         return rules.copy(
             settings = oldSettings.copy(changePasswordKeywords = changeKeywords),
             changePassword = oldCp.copy(submitButtons = submitButtons),
             logout = oldLogout.copy(buttons = logoutButtons),
             claim = rules.claim.copy(autoLogin = newAuto),
+            daily = newDaily,
         )
     }
 }

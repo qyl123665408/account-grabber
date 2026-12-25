@@ -1,5 +1,6 @@
 package com.qyl.accountgrabber.config
 
+import com.qyl.accountgrabber.model.DailyRules
 import com.qyl.accountgrabber.model.LogoutRules
 import com.qyl.accountgrabber.model.Rules
 import com.qyl.accountgrabber.model.SettingsRules
@@ -119,5 +120,17 @@ class RulesMigrationTest {
     @Test fun defaultRulesStayUnchangedAfterMigrate() {
         val def = RulesCodec.defaultRules()
         assertEquals(def, RulesCodec.migrate(def))
+    }
+
+    @Test fun oldShelfMenuSelectorMigratesToClickableRightNode() {
+        val old = Rules(daily = DailyRules(shelfMenuSelector = ".m-c-menu"))
+        val migrated = RulesCodec.migrate(old)
+        assertEquals(".m-c-menu .m-c-m-r", migrated.daily.shelfMenuSelector)
+        assertEquals(".m-c-menu .edit-btn", migrated.daily.shelfDoneSelector)
+        // 保留用户的非默认自定义选择器
+        val custom = Rules(daily = DailyRules(shelfMenuSelector = ".my-shelf-edit"))
+        assertEquals(".my-shelf-edit", RulesCodec.migrate(custom).daily.shelfMenuSelector)
+        // 幂等
+        assertEquals(migrated, RulesCodec.migrate(migrated))
     }
 }

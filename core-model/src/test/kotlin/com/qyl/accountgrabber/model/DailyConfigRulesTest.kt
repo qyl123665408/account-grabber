@@ -50,4 +50,13 @@ class DailyConfigRulesTest {
         assertEquals("/pages/extents/login", d.loginRoute)
         assertEquals("/pages/my/index", d.myRoute)
     }
+
+    @Test
+    fun dailyRules_shelfEditAndDoneSelectors_matchRealSite() {
+        val d = DailyRules()
+        // 真实书架页：编辑入口是 .m-c-menu 内右侧 .m-c-m-r；容器本身不绑定点击
+        assertEquals(".m-c-menu .m-c-m-r", d.shelfMenuSelector)
+        assertEquals(".m-c-menu .edit-btn", d.shelfDoneSelector)
+        assertEquals(".close-btn", d.shelfDeleteSelector)
+    }
 }

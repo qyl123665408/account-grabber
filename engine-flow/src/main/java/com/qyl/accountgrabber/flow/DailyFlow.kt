@@ -551,16 +551,20 @@ class DailyFlow(
         }
         pause(900)
         if (localFav.isNotEmpty()) {
+            // v1.1.3：真实书架页「编辑」是 .m-c-menu 容器内右侧的 .m-c-m-r（文本恰为“编辑”），
+            // 容器本身不绑定点击；不能再点 .m-c-menu 或假设有 <span>。
             val edit = gateway.dailyClick(d.shelfMenuSelector, "编辑", 0, false)
             var closeShown = waitForSelector(st, d.shelfDeleteSelector, 2200, optional = true)
-            if (!edit.ok || edit.clicked <= 0 || !closeShown) {
-                // 兼容 .m-c-menu 内嵌 span 绑事件：退化为点击子元素/菜单容器
-                gateway.dailyClick("${d.shelfMenuSelector} span", "编辑", 0, false)
+            if (!closeShown) {
+                // 兼容自定义规则只写到菜单容器：退化为无文本点击一次
+                gateway.dailyClick(d.shelfMenuSelector, null, 0, false)
                 closeShown = waitForSelector(st, d.shelfDeleteSelector, 2000, optional = true)
             }
             if (!closeShown) {
-                gateway.dailyClick(d.shelfMenuSelector, null, 0, false)
-                waitForSelector(st, d.shelfDeleteSelector, 1800, optional = true)
+                safeLog(
+                    st, LogLevel.WARN, "DAILY_CLEANUP",
+                    "点击「编辑」后未出现删除小叉（selector=${d.shelfMenuSelector} ok=${edit.ok} clicked=${edit.clicked} text=${edit.text}）：${snapshotDiag(st)}",
+                )
             }
             var deleted = 0
             val maxDelete = localFav.size + 3
@@ -577,8 +581,8 @@ class DailyFlow(
                 "书架编辑删除：逐项点击 $deleted 次（本地删除前 ${localFav.size} 本）",
             )
             pause(500)
-            // 可选完成编辑
-            gateway.dailyClick(d.shelfMenuSelector, "完成", 0, false)
+            // 可选完成编辑：真实站点编辑态有“清空/完成”两个 .edit-btn，必须按文本点“完成”，不能点空或点清空
+            gateway.dailyClick(d.shelfDoneSelector, "完成", 0, false)
             // 必须用 uni.navigateTo 离开书架页，触发站点 onHide 同步
             val leaveId = localFav.firstOrNull() ?: "c1"
             if (!gateway.dailyNavigate("${d.infoRoute}?id=$leaveId", switchTab = false)) {

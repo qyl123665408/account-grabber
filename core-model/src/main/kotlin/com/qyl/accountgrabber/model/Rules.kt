@@ -38,7 +38,10 @@ data class DailyRules(
     val taskRowSelector: String = ".t-m-list-view-item",
     val rewardBtnSelector: String = ".l-v-i-r-btn-give",
     val signDoneSelector: String = ".b-mask",
-    val shelfMenuSelector: String = ".m-c-menu",
+    /** 书架页顶栏「编辑」节点（真实站点：.m-c-menu 内右侧 .m-c-m-r，文本恰为“编辑”，容器本身不绑定点击） */
+    val shelfMenuSelector: String = ".m-c-menu .m-c-m-r",
+    /** 书架编辑态的「完成」节点（真实站点：.edit-btn，同时存在“清空/完成”两个，按文本匹配） */
+    val shelfDoneSelector: String = ".m-c-menu .edit-btn",
     val shelfDeleteSelector: String = ".close-btn",
     val taskNoRead: Int = 2,
     val taskNoLike: Int = 4,

@@ -63,6 +63,16 @@ class MockDailySiteRouteTest {
     }
 
     @Test
+    fun shelfPage_editEntryMatchesRealDom_clickTargetIsRightMenuNode() {
+        val myBlock = block("if(path==='/pages/my/index'){", "go('/pages/index/index');")
+        assertTrue("标题与编辑入口应在 .m-c-menu 内左右分布", myBlock.contains("<div class=\"m-c-menu\"><div class=\"m-c-m-l\">我的书架 ('+fav.length+')</div>"))
+        assertTrue("「编辑」点击事件必须绑在右侧 .m-c-m-r 节点上", myBlock.contains("<div class=\"m-c-m-r\" onclick=\"toggleShelfEdit()\"> 编辑 </div>"))
+        assertFalse("外层 .m-c-menu 容器不能绑定点击事件（真实站点点容器无效）", myBlock.contains("<div class=\"m-c-menu\" onclick"))
+        assertTrue("编辑态应有“完成”按钮（按文本“完成”点击）", myBlock.contains("<span class=\"edit-btn\" onclick=\"toggleShelfEdit()\">完成</span>"))
+        assertTrue("每个书架封面右上角应有 .close-btn 小叉并绑定移除", myBlock.contains("class=\"close-btn\" onclick=\"removeShelf("))
+    }
+
+    @Test
     fun logout_returnsToGuestUserCenter() {
         val doLogoutBlock = block("function doLogout(){", "function renderTask(")
         assertTrue(doLogoutBlock.contains("uni.switchTab({url:'/pages/user/index'})"))
